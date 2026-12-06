@@ -10,6 +10,7 @@ from sqlalchemy import (
     Table,
     Boolean,
     DateTime,
+    Float,
 )
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
@@ -70,6 +71,11 @@ class Movie(Base):
     release_year = Column(Integer)
     director = Column(String(150))
     poster_url = Column(String(500))
+    external_rating = Column(Float, nullable=True)
+    external_rating_source = Column(String(50), nullable=True)
+    external_rating_url = Column(String(500), nullable=True)
+    external_rating_votes = Column(String(50), nullable=True)
+    external_rating_updated_at = Column(DateTime(timezone=True), nullable=True)
 
     ratings = relationship("Rating", back_populates="movie")
     favorites = relationship("Favorite", back_populates="movie")

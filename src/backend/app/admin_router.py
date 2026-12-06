@@ -19,6 +19,7 @@ from app.models import (
 )
 from app.schemas import GenreCreate, MovieCreate, MovieUpdate
 from app.security import require_admin
+from app.rating_parser import fetch_external_rating, RatingProviderError
 
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -293,6 +294,11 @@ def serialize_movie(db: Session, movie: Movie) -> dict:
         "average_rating": round(float(average), 2) if average is not None else None,
         "ratings_count": ratings_count,
         "favorites_count": favorites_count,
+        "external_rating": float(movie.external_rating) if movie.external_rating is not None else None,
+        "external_rating_source": movie.external_rating_source,
+        "external_rating_url": movie.external_rating_url,
+        "external_rating_votes": movie.external_rating_votes,
+        "external_rating_updated_at": movie.external_rating_updated_at,
     }
 
 
@@ -672,3 +678,61 @@ def list_audit_logs(
             "created_at": log.created_at,
         })
     return {"items": items, "total": total, "page": page, "size": size}
+
+
+@router.post("/ratings/sync")
+def sync_external_ratings(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Update external ratings for all movies; failures for individual titles do not stop the batch."""
+    movies = db.query(Movie).order_by(Movie.id).all()
+    results = {"checked": 0, "updated": 0, "not_found": 0, "errors": []}
+    for movie in movies:
+        results["checked"] += 1
+        try:
+            external = fetch_external_rating(movie.title, movie.release_year)
+            if external is None:
+                results["not_found"] += 1
+                continue
+            movie.external_rating = external["rating"]
+            movie.external_rating_source = external["source"]
+            movie.external_rating_url = external["url"]
+            movie.external_rating_votes = external.get("votes")
+            movie.external_rating_updated_at = external["updated_at"]
+            results["updated"] += 1
+        except RatingProviderError as exc:
+            results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": str(exc)})
+            if "OMDB_API_KEY" not in str(exc):
+                continue
+            break
+        except Exception:
+            results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": "Ошибка обработки оценки"})
+    add_audit(db, admin, "sync_external_ratings", "movie", None, results)
+    commit_or_rollback(db)
+    return results
+
+
+@router.post("/movies/{movie_id}/sync-rating")
+def sync_one_external_rating(
+    movie_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    movie = db.query(Movie).filter(Movie.id == movie_id).first()
+    if movie is None:
+        raise HTTPException(status_code=404, detail="Фильм не найден")
+    try:
+        external = fetch_external_rating(movie.title, movie.release_year)
+    except RatingProviderError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    if external is None:
+        raise HTTPException(status_code=404, detail="Совпадение в источнике не найдено; прежняя оценка сохранена")
+    movie.external_rating = external["rating"]
+    movie.external_rating_source = external["source"]
+    movie.external_rating_url = external["url"]
+    movie.external_rating_votes = external.get("votes")
+    movie.external_rating_updated_at = external["updated_at"]
+    add_audit(db, admin, "sync_external_rating", "movie", movie.id, {"source": external["source"], "rating": external["rating"]})
+    commit_or_rollback(db)
+    return serialize_movie(db, movie)

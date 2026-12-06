@@ -77,6 +77,7 @@ function posterMarkup(movie, interactive = true) {
     <div class="movie-meta">
       <h3>${escapeHtml(movie.title)}</h3>
       <div class="movie-meta-row"><span>${escapeHtml(movie.genres?.map(g => g.name).join(" · ") || "Жанр не указан")}</span><span>${movie.release_year || "—"}</span></div>
+      ${movie.external_rating != null ? `<div class="external-rating">★ ${Number(movie.external_rating).toFixed(1)}/10 <span>${escapeHtml(movie.external_rating_source || "Внешняя оценка")}</span></div>` : ""}
     </div>
   </article>`;
 }
@@ -87,7 +88,7 @@ function skeletonGrid(count = 10) {
 
 function renderHeader() {
   if (state.token) {
-    headerActions.innerHTML = `<a class="button button-ghost" href="#/profile">${escapeHtml(state.user?.username || "Профиль")}</a><button class="button button-secondary" type="button" data-action="logout">Выйти</button>`;
+    headerActions.innerHTML = `${state.user?.role === "admin" ? `<a class="button button-ghost" href="#/admin">Админка</a>` : ""}<a class="button button-ghost" href="#/profile">${escapeHtml(state.user?.username || "Профиль")}</a><button class="button button-secondary" type="button" data-action="logout">Выйти</button>`;
   } else {
     headerActions.innerHTML = `<a class="button button-ghost" href="#/login">Войти</a><a class="button button-primary" href="#/register">Создать аккаунт</a>`;
   }
@@ -239,6 +240,7 @@ async function detailPage(id) {
       <div class="detail-meta"><span>${movie.release_year || "Год не указан"}</span><span>${escapeHtml(movie.director || "Режиссёр не указан")}</span></div>
       <p class="detail-description">${escapeHtml(movie.description || "Описание к этому фильму пока не добавлено.")}</p>
       <div class="genre-tags">${movie.genres.map(g=>`<span>${escapeHtml(g.name)}</span>`).join("")}</div>
+      ${movie.external_rating != null ? `<p class="external-rating detail-external-rating">★ ${Number(movie.external_rating).toFixed(1)}/10 <span>${escapeHtml(movie.external_rating_source || "Внешняя оценка")}${movie.external_rating_votes ? ` · ${escapeHtml(movie.external_rating_votes)} голосов` : ""}</span>${movie.external_rating_url ? ` · <a href="${escapeHtml(movie.external_rating_url)}" target="_blank" rel="noopener noreferrer">Источник</a>` : ""}</p>` : ""}
       <div class="detail-actions"><button class="button ${state.favorites.has(movie.id)?"button-primary":"button-secondary"}" type="button" data-detail-favorite="${movie.id}">${state.favorites.has(movie.id)?"В избранном":"В избранное"}</button></div>
       ${state.token ? `<div class="rating-panel"><div class="rating-panel-label">${existing ? `Ваша оценка: ${existing.score}/10` : "Оцените фильм"}</div><div class="rating-control" id="rating-control">${Array.from({length:10},(_,i)=>`<button type="button" class="${existing?.score===i+1?"active":""}" data-score="${i+1}" aria-label="Оценка ${i+1}">${i+1}</button>`).join("")}</div>${existing?`<button class="button button-danger" type="button" id="delete-rating" data-rating-id="${existing.id}" style="margin-top:10px">Удалить оценку</button>`:""}</div>` : `<p class="detail-description"><a class="button button-secondary" href="#/login">Войдите, чтобы оценить</a></p>`}
       </div></div></section>`;
@@ -291,6 +293,102 @@ async function profilePage() {
   } catch (error) { toast(error.message, "error"); }
 }
 
+
+async function adminPage(section = "dashboard") {
+  if (!state.token) { location.hash = "/login"; return; }
+  try {
+    state.user = state.user || await api("/users/me");
+    if (state.user.role !== "admin") {
+      app.innerHTML = `<div class="container admin-shell"><h1>Доступ запрещён</h1><p>Раздел доступен только администраторам.</p></div>`;
+      return;
+    }
+  } catch (error) {
+    app.innerHTML = `<div class="container admin-shell"><h1>Не удалось проверить права</h1><p>${escapeHtml(error.message)}</p></div>`;
+    return;
+  }
+  const tabs = [
+    ["dashboard","Обзор"],["users","Пользователи"],["movies","Фильмы"],
+    ["genres","Жанры"],["ratings","Оценки"],["favorites","Избранное"],
+    ["analytics","Аналитика"],["audit-logs","Журнал"]
+  ];
+  app.innerHTML = `<section class="container admin-shell">
+    <div class="admin-heading"><div><p class="eyebrow">Управление платформой</p><h1>Админ-панель</h1><p>Контроль каталога, пользователей и активности.</p></div>
+    <button class="button button-secondary" data-admin-refresh>Обновить</button></div>
+    <nav class="admin-tabs">${tabs.map(([key,label])=>`<button type="button" class="${section===key?"active":""}" data-admin-tab="${key}">${label}</button>`).join("")}</nav>
+    <div id="admin-content"><div class="admin-loading">Загрузка данных…</div></div>
+  </section>`;
+  await loadAdminSection(section);
+}
+
+async function loadAdminSection(section) {
+  const host = document.querySelector("#admin-content");
+  if (!host) return;
+  host.innerHTML = `<div class="admin-loading">Загрузка данных…</div>`;
+  try {
+    if (section === "dashboard") {
+      const d = await api("/admin/dashboard");
+      host.innerHTML = `<div class="admin-stat-grid">${[
+        ["Пользователи",d.users],["Администраторы",d.admins],["Активные",d.active_users],
+        ["Заблокированы",d.blocked_users],["Фильмы",d.movies],["Жанры",d.genres],
+        ["Оценки",d.ratings],["Избранное",d.favorites]
+      ].map(([label,value])=>`<article class="admin-stat"><span>${label}</span><strong>${value}</strong></article>`).join("")}</div>
+      <div class="admin-panels"><article class="admin-panel"><h2>Популярные фильмы</h2>${adminRows(d.popular_movies||[],x=>`<span>${escapeHtml(x.title)}</span><b>${x.ratings_count} оценок</b>`)}</article><article class="admin-panel"><h2>Лучшие по оценкам</h2>${adminRows(d.top_rated_movies||[],x=>`<span>${escapeHtml(x.title)}</span><b>${x.average_rating}/10 · ${x.ratings_count}</b>`)}</article></div>`;
+      return;
+    }
+    if (section === "users") {
+      const data = await api("/admin/users?page=1&size=100");
+      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Поиск по имени или email"><select id="admin-role"><option value="">Все роли</option><option value="user">Пользователи</option><option value="admin">Администраторы</option></select><select id="admin-status"><option value="">Любой статус</option><option value="active">Активные</option><option value="blocked">Заблокированные</option></select></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Роль</th><th>Статус</th><th>Регистрация</th><th>Действия</th></tr></thead><tbody>${data.items.map(u=>`<tr data-admin-user="${u.id}" data-search="${escapeHtml((u.username||"")+" "+u.email).toLowerCase()}" data-role="${u.role}" data-status="${u.is_active?"active":"blocked"}"><td>${u.id}</td><td><b>${escapeHtml(u.username||"Без имени")}</b><small>${escapeHtml(u.email)}</small></td><td>${u.role}</td><td><span class="admin-status ${u.is_active?"is-active":"is-blocked"}">${u.is_active?"Активен":"Заблокирован"}</span></td><td>${new Date(u.created_at).toLocaleDateString("ru-RU")}</td><td class="admin-actions"><button data-user-edit="${u.id}">Изменить</button><button data-user-role="${u.id}" data-role="${u.role}">${u.role==="admin"?"Снять админа":"Сделать админом"}</button><button data-user-status="${u.id}" data-active="${u.is_active}">${u.is_active?"Заблокировать":"Разблокировать"}</button><button class="danger" data-user-delete="${u.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
+    if (section === "movies") {
+      const data = await api("/admin/movies?page=1&size=100");
+      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Найти фильм"><button class="button button-primary" data-movie-create>Добавить фильм</button><button class="button button-secondary" data-rating-sync>Обновить внешние оценки</button></div><p class="admin-hint">Внешняя оценка загружается из OMDb (IMDb, при наличии — Rotten Tomatoes). Для запроса нужен OMDB_API_KEY.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Фильм</th><th>Год</th><th>Жанры</th><th>Оценка пользователей</th><th>Внешняя оценка</th><th>Действия</th></tr></thead><tbody>${data.items.map(m=>`<tr data-search="${escapeHtml(m.title.toLowerCase())}"><td><b>${escapeHtml(m.title)}</b><small>ID: ${m.id} · ${escapeHtml(m.director||"Режиссёр не указан")}</small></td><td>${m.release_year||"—"}</td><td>${escapeHtml(m.genres.map(g=>g.name).join(", ")||"—")}</td><td>${m.average_rating??"—"} (${m.ratings_count})</td><td>${m.external_rating??"—"}${m.external_rating_source?` <small>${escapeHtml(m.external_rating_source)}</small>`:""}</td><td class="admin-actions"><button data-movie-edit="${m.id}">Изменить</button><button data-movie-sync="${m.id}">Обновить оценку</button><button class="danger" data-movie-delete="${m.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
+    if (section === "genres") {
+      const genres = await api("/admin/genres");
+      host.innerHTML = `<div class="admin-toolbar"><button class="button button-primary" data-genre-create>Добавить жанр</button></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Название</th><th>Фильмов</th><th>Действия</th></tr></thead><tbody>${genres.map(g=>`<tr><td>${g.id}</td><td>${escapeHtml(g.name)}</td><td>${g.movies_count}</td><td class="admin-actions"><button data-genre-edit="${g.id}" data-name="${escapeHtml(g.name)}">Изменить</button><button class="danger" data-genre-delete="${g.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
+    if (section === "ratings") {
+      const data = await api("/admin/ratings?page=1&size=100");
+      host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Фильм</th><th>Оценка</th><th>Дата</th><th></th></tr></thead><tbody>${data.items.map(r=>`<tr><td>${r.id}</td><td>${escapeHtml(r.user.username||r.user.email)}</td><td>${escapeHtml(r.movie.title)}</td><td><b>${r.score}/10</b></td><td>${new Date(r.created_at).toLocaleString("ru-RU")}</td><td><button class="danger" data-rating-delete="${r.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
+    if (section === "favorites") {
+      const data = await api("/admin/favorites?page=1&size=100");
+      host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Фильм</th><th>Добавлено</th></tr></thead><tbody>${data.items.map(f=>`<tr><td>${f.id}</td><td>${escapeHtml(f.user.username||f.user.email)}</td><td>${escapeHtml(f.movie.title)}</td><td>${new Date(f.created_at).toLocaleString("ru-RU")}</td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
+    if (section === "analytics") {
+      const [roles, years, genres, distribution] = await Promise.all([
+        api("/admin/analytics/roles"),api("/admin/analytics/movies-by-year"),
+        api("/admin/analytics/movies-by-genre"),api("/admin/analytics/rating-distribution")
+      ]);
+      const panel=(title,rows,render)=>`<article class="admin-panel"><h2>${title}</h2>${adminRows(rows,render)}</article>`;
+      host.innerHTML = `<div class="admin-panels">${panel("Пользователи по ролям",roles,x=>`<span>${escapeHtml(x.role)}</span><b>${x.count}</b>`)}${panel("Фильмы по годам",years,x=>`<span>${x.year}</span><b>${x.count}</b>`)}${panel("Фильмы по жанрам",genres,x=>`<span>${escapeHtml(x.genre)}</span><b>${x.count}</b>`)}${panel("Распределение оценок",distribution,x=>`<span>${x.score}/10</span><b>${x.count}</b>`)}</div>`;
+      return;
+    }
+    if (section === "audit-logs") {
+      const data = await api("/admin/audit-logs?page=1&size=100");
+      host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Дата</th><th>Администратор</th><th>Действие</th><th>Объект</th><th>ID</th><th>Детали</th></tr></thead><tbody>${data.items.map(l=>`<tr><td>${new Date(l.created_at).toLocaleString("ru-RU")}</td><td>${escapeHtml(l.admin?.username||"Удалён")}</td><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.entity_type)}</td><td>${l.entity_id??"—"}</td><td>${escapeHtml(l.details||"—")}</td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
+  } catch (error) {
+    host.innerHTML = `<div class="admin-error"><b>Не удалось загрузить раздел</b><p>${escapeHtml(error.message)}</p><button class="button button-secondary" data-admin-refresh>Повторить</button></div>`;
+  }
+}
+
+function adminRows(rows, render) {
+  return rows.length ? `<ul class="admin-row-list">${rows.map(item=>`<li>${render(item)}</li>`).join("")}</ul>` : `<p class="admin-hint">Пока нет данных.</p>`;
+}
+
+async function adminAction(action, successMessage, section) {
+  try { await action(); toast(successMessage); await adminPage(section); }
+  catch (error) { toast(error.message,"error"); }
+}
+
+
 async function route() {
   const path = (location.hash.replace("#", "") || "/").split("?")[0];
   updateActiveNav();
@@ -302,11 +400,88 @@ async function route() {
   if (path === "/favorites") return favoritesPage();
   if (path === "/ratings") return ratingsPage();
   if (path === "/profile") return profilePage();
+  if (path === "/admin" || path.startsWith("/admin/")) return adminPage(path.split("/")[2] || "dashboard");
   if (path.startsWith("/movies/")) return detailPage(path.split("/")[2]);
   app.innerHTML = `<div class="container" style="padding:48px 0">${emptyMarkup("Страница не найдена")}</div>`;
 }
 
 document.addEventListener("click", async event => {
+  const adminTab = event.target.closest("[data-admin-tab]");
+  if (adminTab) { location.hash = `/admin/${adminTab.dataset.adminTab}`; return; }
+  if (event.target.closest("[data-admin-refresh]")) { return adminPage((location.hash.split("/")[2] || "dashboard")); }
+  if (event.target.closest("[data-user-edit]")) {
+    const id=event.target.closest("[data-user-edit]").dataset.userEdit;
+    try {
+      const user=await api(`/admin/users/${id}`);
+      const username=prompt("Имя пользователя",user.username||"");
+      if(username===null) return;
+      const email=prompt("Email",user.email||"");
+      if(email===null) return;
+      return adminAction(()=>api(`/admin/users/${id}`,{method:"PATCH",body:JSON.stringify({username:username.trim(),email:email.trim()})}),"Данные пользователя обновлены","users");
+    } catch(error) { toast(error.message,"error"); }
+  }
+  if (event.target.closest("[data-user-role]")) {
+    const b=event.target.closest("[data-user-role]"), id=b.dataset.userRole;
+    return adminAction(()=>api(`/admin/users/${id}/role`,{method:"PATCH",body:JSON.stringify({role:b.dataset.role==="admin"?"user":"admin"})}),"Роль обновлена","users");
+  }
+  if (event.target.closest("[data-user-status]")) {
+    const b=event.target.closest("[data-user-status]"), id=b.dataset.userStatus;
+    return adminAction(()=>api(`/admin/users/${id}/status`,{method:"PATCH",body:JSON.stringify({is_active:b.dataset.active!=="true"})}),"Статус обновлён","users");
+  }
+  if (event.target.closest("[data-user-delete]")) {
+    const id=event.target.closest("[data-user-delete]").dataset.userDelete;
+    if(confirm("Удалить пользователя?")) return adminAction(()=>api(`/admin/users/${id}`,{method:"DELETE"}),"Пользователь удалён","users");
+  }
+  if (event.target.closest("[data-movie-create]")) {
+    const title=prompt("Название фильма"); if(!title?.trim()) return;
+    const year=prompt("Год выпуска (можно оставить пустым)")||"";
+    const director=prompt("Режиссёр (можно оставить пустым)")||"";
+    const description=prompt("Описание (можно оставить пустым)")||"";
+    const poster=prompt("URL постера (можно оставить пустым)")||"";
+    const genreIds=(prompt("ID жанров через запятую (можно пусто)")||"").split(",").map(x=>Number(x.trim())).filter(x=>Number.isInteger(x)&&x>0);
+    return adminAction(()=>api("/admin/movies",{method:"POST",body:JSON.stringify({title:title.trim(),release_year:year?Number(year):null,director:director||null,description:description||null,poster_url:poster||null,genre_ids:genreIds})}),"Фильм добавлен","movies");
+  }
+  if (event.target.closest("[data-movie-edit]")) {
+    const id=event.target.closest("[data-movie-edit]").dataset.movieEdit;
+    try {
+      const movie=await api(`/admin/movies/${id}`);
+      const title=prompt("Название фильма",movie.title); if(!title?.trim()) return;
+      const year=prompt("Год выпуска",movie.release_year||"")||"";
+      const director=prompt("Режиссёр",movie.director||"")||"";
+      const description=prompt("Описание",movie.description||"")||"";
+      const poster=prompt("URL постера",movie.poster_url||"")||"";
+      const genreIds=(prompt("ID жанров через запятую",movie.genres.map(g=>g.id).join(","))||"").split(",").map(x=>Number(x.trim())).filter(x=>Number.isInteger(x)&&x>0);
+      return adminAction(()=>api(`/admin/movies/${id}`,{method:"PUT",body:JSON.stringify({title:title.trim(),release_year:year?Number(year):null,director:director||null,description:description||null,poster_url:poster||null,genre_ids:genreIds})}),"Фильм обновлён","movies");
+    } catch(error) { toast(error.message,"error"); }
+  }
+  if (event.target.closest("[data-movie-delete]")) {
+    const id=event.target.closest("[data-movie-delete]").dataset.movieDelete;
+    if(confirm("Удалить фильм? Фильмы с оценками или в избранном удалить нельзя.")) return adminAction(()=>api(`/admin/movies/${id}`,{method:"DELETE"}),"Фильм удалён","movies");
+  }
+  if (event.target.closest("[data-genre-create]")) {
+    const name=prompt("Название жанра"); if(!name?.trim()) return;
+    return adminAction(()=>api("/admin/genres",{method:"POST",body:JSON.stringify({name:name.trim()})}),"Жанр добавлен","genres");
+  }
+  if (event.target.closest("[data-genre-edit]")) {
+    const b=event.target.closest("[data-genre-edit]"), name=prompt("Название жанра",b.dataset.name);
+    if(!name?.trim()) return;
+    return adminAction(()=>api(`/admin/genres/${b.dataset.genreEdit}`,{method:"PUT",body:JSON.stringify({name:name.trim()})}),"Жанр изменён","genres");
+  }
+  if (event.target.closest("[data-genre-delete]")) {
+    const id=event.target.closest("[data-genre-delete]").dataset.genreDelete;
+    if(confirm("Удалить жанр?")) return adminAction(()=>api(`/admin/genres/${id}`,{method:"DELETE"}),"Жанр удалён","genres");
+  }
+  if (event.target.closest("[data-rating-delete]")) {
+    const id=event.target.closest("[data-rating-delete]").dataset.ratingDelete;
+    if(confirm("Удалить оценку пользователя?")) return adminAction(()=>api(`/admin/ratings/${id}`,{method:"DELETE"}),"Оценка удалена","ratings");
+  }
+  if (event.target.closest("[data-rating-sync]")) {
+    return adminAction(()=>api("/admin/ratings/sync",{method:"POST"}),"Синхронизация внешних оценок завершена","movies");
+  }
+  if (event.target.closest("[data-movie-sync]")) {
+    const id=event.target.closest("[data-movie-sync]").dataset.movieSync;
+    return adminAction(()=>api(`/admin/movies/${id}/sync-rating`,{method:"POST"}),"Внешняя оценка обновлена","movies");
+  }
   const favoriteButton = event.target.closest("[data-favorite]");
   if (favoriteButton) { event.stopPropagation(); await toggleFavorite(Number(favoriteButton.dataset.favorite)); return; }
 
@@ -376,6 +551,10 @@ document.addEventListener("keydown", event => {
 });
 
 document.addEventListener("input", event => {
+  if (event.target.id === "admin-search") {
+    const query=event.target.value.toLocaleLowerCase("ru");
+    document.querySelectorAll("#admin-content tbody tr[data-search]").forEach(row=>row.hidden=!row.dataset.search.includes(query));
+  }
   if (event.target.id==="catalog-search") {
     state.catalog.search=event.target.value; state.catalog.page=1;
     clearTimeout(window.catalogTimer); window.catalogTimer=setTimeout(renderCatalog,180);
@@ -383,6 +562,10 @@ document.addEventListener("input", event => {
 });
 
 document.addEventListener("change", event => {
+  if (["admin-role","admin-status"].includes(event.target.id)) {
+    const role=document.querySelector("#admin-role")?.value||"", status=document.querySelector("#admin-status")?.value||"";
+    document.querySelectorAll("#admin-content tbody tr[data-admin-user]").forEach(row=>row.hidden=!!((role&&row.dataset.role!==role)||(status&&row.dataset.status!==status)));
+  }
   if (event.target.id==="year-select") { state.catalog.year=event.target.value; state.catalog.page=1; renderCatalog(); }
   if (event.target.id==="catalog-sort") { state.catalog.sort=event.target.value; state.catalog.page=1; renderCatalog(); }
 });

@@ -86,6 +86,11 @@ class MovieResponse(BaseModel):
     release_year: int | None = None
     director: str | None = None
     poster_url: str | None = None
+    external_rating: float | None = None
+    external_rating_source: str | None = None
+    external_rating_url: str | None = None
+    external_rating_votes: str | None = None
+    external_rating_updated_at: datetime | None = None
     genres: list[GenreResponse] = []
 
     model_config = {"from_attributes": True}
