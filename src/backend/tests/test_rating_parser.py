@@ -35,10 +35,10 @@ def test_resolves_seeded_russian_title_to_its_original_title(monkeypatch):
     payload = {"Response":"True","Title":"The Matrix","Year":"1999",
                "imdbRating":"8.7","imdbID":"tt0133093","Ratings":[]}
     with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)) as open_url:
-        result = fetch_external_rating("Матрица", 1999)
+        result = fetch_external_rating("Матрица1", 1998)
     assert result["rating"] == 8.7
     requested_url = open_url.call_args.args[0].full_url
-    assert "t=The+Matrix" in requested_url
+    assert "i=tt0133093" in requested_url
 
 
 def test_rejects_wrong_title(monkeypatch):
@@ -93,3 +93,19 @@ def test_reports_invalid_omdb_key(monkeypatch):
     with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
         with pytest.raises(RatingProviderError, match="OMDb отклонил API-ключ"):
             fetch_external_rating("Some Film")
+
+
+def test_reports_omdb_request_limit_instead_of_claiming_movie_is_missing(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"False","Error":"Request limit reached!"}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
+        with pytest.raises(RatingProviderError, match="лимит запросов OMDb") as error:
+            fetch_external_rating("Some Film")
+    assert error.value.fatal is True
+
+
+def test_provider_movie_not_found_is_a_normal_no_match(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"False","Error":"Movie not found!"}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
+        assert fetch_external_rating("Some Film") is None

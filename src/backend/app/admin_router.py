@@ -706,7 +706,7 @@ def sync_external_ratings(
             results["updated"] += 1
         except RatingProviderError as exc:
             results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": str(exc)})
-            if "OMDB_API_KEY" not in str(exc):
+            if not exc.fatal:
                 continue
             break
         except Exception:
@@ -730,7 +730,14 @@ def sync_one_external_rating(
     except RatingProviderError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     if external is None:
-        raise HTTPException(status_code=404, detail="Совпадение в источнике не найдено; прежняя оценка сохранена")
+        year = f" ({movie.release_year})" if movie.release_year else ""
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"OMDb не нашёл точное совпадение для «{movie.title}»{year}. "
+                "Оценка и постер не изменены. Проверьте оригинальное название и год фильма."
+            ),
+        )
     if external.get("rating") is not None:
         movie.external_rating = external["rating"]
         movie.external_rating_source = external["source"]

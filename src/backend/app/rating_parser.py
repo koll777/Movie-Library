@@ -16,7 +16,9 @@ from urllib.parse import urlsplit
 
 
 class RatingProviderError(Exception):
-    pass
+    def __init__(self, message: str, *, fatal: bool = False):
+        super().__init__(message)
+        self.fatal = fatal
 
 
 def _normalise_title(value: str) -> str:
@@ -26,22 +28,22 @@ def _normalise_title(value: str) -> str:
 
 
 _OMDB_TITLE_ALIASES = {
-    "матрица": ("The Matrix", 1999),
-    "матрица1": ("The Matrix", 1999),
-    "начало": ("Inception", 2010),
-    "11": ("The Intouchables", 2011),
-    "интерстеллар": ("Interstellar", 2014),
-    "оно": ("It", 2017),
-    "темныйрыцарь": ("The Dark Knight", 2008),
-    "паразиты": ("Parasite", 2019),
-    "дюна": ("Dune", 2021),
-    "джокер": ("Joker", 2019),
-    "побегизшоушенка": ("The Shawshank Redemption", 1994),
-    "крестныйотец": ("The Godfather", 1972),
-    "форрестгамп": ("Forrest Gump", 1994),
-    "властелинколецбратствокольца": ("The Lord of the Rings: The Fellowship of the Ring", 2001),
-    "гладиатор": ("Gladiator", 2000),
-    "зеленаямиля": ("The Green Mile", 1999),
+    "матрица": ("The Matrix", 1999, "tt0133093"),
+    "матрица1": ("The Matrix", 1999, "tt0133093"),
+    "начало": ("Inception", 2010, "tt1375666"),
+    "11": ("The Intouchables", 2011, "tt1675434"),
+    "интерстеллар": ("Interstellar", 2014, "tt0816692"),
+    "оно": ("It", 2017, "tt1396484"),
+    "темныйрыцарь": ("The Dark Knight", 2008, "tt0468569"),
+    "паразиты": ("Parasite", 2019, "tt6751668"),
+    "дюна": ("Dune", 2021, "tt1160419"),
+    "джокер": ("Joker", 2019, "tt7286456"),
+    "побегизшоушенка": ("The Shawshank Redemption", 1994, "tt0111161"),
+    "крестныйотец": ("The Godfather", 1972, "tt0068646"),
+    "форрестгамп": ("Forrest Gump", 1994, "tt0109830"),
+    "властелинколецбратствокольца": ("The Lord of the Rings: The Fellowship of the Ring", 2001, "tt0120737"),
+    "гладиатор": ("Gladiator", 2000, "tt0172495"),
+    "зеленаямиля": ("The Green Mile", 1999, "tt0120689"),
 }
 
 
@@ -57,13 +59,17 @@ def _poster_url(value: object) -> str | None:
 def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
     api_key = os.getenv("OMDB_API_KEY", "").strip()
     if not api_key:
-        raise RatingProviderError("Не задан OMDB_API_KEY")
-    search_title, search_year = _OMDB_TITLE_ALIASES.get(
+        raise RatingProviderError("Не задан OMDB_API_KEY", fatal=True)
+    search_title, search_year, imdb_id = _OMDB_TITLE_ALIASES.get(
         _normalise_title(title),
-        (title, year),
+        (title, year, None),
     )
-    params = {"apikey": api_key, "t": search_title, "type": "movie", "plot": "short"}
-    if search_year:
+    params = {"apikey": api_key, "type": "movie", "plot": "short"}
+    if imdb_id:
+        params["i"] = imdb_id
+    else:
+        params["t"] = search_title
+    if search_year and not imdb_id:
         params["y"] = str(search_year)
     url = "https://www.omdbapi.com/?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(
@@ -77,7 +83,7 @@ def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
             payload = json.loads(response.read(1_000_000).decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code in {401, 403}:
-            raise RatingProviderError("OMDb отклонил API-ключ") from exc
+            raise RatingProviderError("OMDb отклонил API-ключ", fatal=True) from exc
         raise RatingProviderError("Не удалось получить данные от OMDb") from exc
     except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RatingProviderError("Не удалось получить данные от OMDb") from exc
@@ -87,8 +93,12 @@ def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
     if payload.get("Response") != "True":
         error = str(payload.get("Error", "")).casefold()
         if "api key" in error or "apikey" in error or "key" in error:
-            raise RatingProviderError("OMDb отклонил API-ключ")
-        return None
+            raise RatingProviderError("OMDb отклонил API-ключ", fatal=True)
+        if "request limit" in error or "limit reached" in error:
+            raise RatingProviderError("Достигнут лимит запросов OMDb API", fatal=True)
+        if error in {"movie not found!", "incorrect imdb id."}:
+            return None
+        raise RatingProviderError("OMDb вернул ошибку при поиске фильма")
     returned_title = str(payload.get("Title", ""))
     if _normalise_title(returned_title) != _normalise_title(search_title):
         # Do not silently attach a rating for a different film with a similar name.
