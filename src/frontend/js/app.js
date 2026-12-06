@@ -4,6 +4,7 @@ const app = document.querySelector("#app");
 const headerActions = document.querySelector("#header-actions");
 const toastStack = document.querySelector("#toast-stack");
 let currentRouteVersion = 0;
+let catalogRequestVersion = 0;
 let appInitialized = false;
 
 const state = {
@@ -13,7 +14,7 @@ const state = {
   genres: [],
   favorites: new Set(),
   ratings: [],
-  catalog: { search: "", genre: "", year: "", sort: "id", page: 1 },
+  catalog: { search: "", genre: "", year: "", minRating: "", sort: "recent", page: 1 },
 };
 
 async function api(path, options = {}) {
@@ -332,20 +333,43 @@ function isCurrentRoute(version) {
 
 async function homePage(routeVersion) {
   app.innerHTML = `<section class="container hero">
-    <div class="hero-copy"><p class="eyebrow">Cinema Premium</p><h1>Твой личный <em>мир кино</em></h1><p class="hero-description">Находите истории по настроению, собирайте любимые фильмы и возвращайтесь к тем, которые остаются с вами.</p><div class="hero-actions"><a class="button button-primary" href="#/catalog">Перейти к каталогу</a></div></div>
+    <div class="hero-copy"><p class="eyebrow">Выбор Кинотеки</p><h1 id="featured-title">Твой личный <em>мир кино</em></h1><p class="hero-description" id="featured-meta">Находите истории по настроению, собирайте любимые фильмы и возвращайтесь к тем, которые остаются с вами.</p><div class="hero-actions"><a class="button button-primary" id="featured-link" href="#/catalog">Перейти к каталогу</a><a class="button button-secondary" href="#/catalog">Весь каталог</a></div></div>
     <div class="hero-art"><div class="hero-art-grid" id="hero-art-grid">${Array.from({length:3},()=>`<div class="skeleton poster"></div>`).join("")}</div></div>
   </section>
-  <section class="container home-section"><div class="section-head"><h2>Популярное в Кинотеке</h2><a href="#/catalog">Весь каталог →</a></div><div id="popular-grid">${skeletonGrid(5)}</div></section>`;
+  <section class="container home-section"><div class="section-head"><h2>Популярное в Кинотеке</h2><a href="#/catalog">Весь каталог →</a></div><div id="popular-grid">${skeletonGrid(5)}</div></section>
+  <section class="container home-section"><div class="section-head"><h2>Недавно добавленные</h2><a href="#/catalog">Весь каталог →</a></div><div id="recent-grid">${skeletonGrid(5)}</div></section>
+  <section class="container home-section"><div class="section-head"><h2>Высокие оценки зрителей</h2><a href="#/catalog">Весь каталог →</a></div><div id="top-rated-grid">${skeletonGrid(5)}</div></section>`;
   try {
-    const movies = await loadAllMovies(routeVersion);
+    const [popular, recent, topRated] = await Promise.all([
+      api("/catalog?sort=popular&limit=5"),
+      api("/catalog?sort=recent&limit=5"),
+      api("/catalog?sort=rating&min_rating=1&limit=5"),
+    ]);
     if (!isCurrentRoute(routeVersion)) return;
-    state.movies = movies;
-    const art = movies.slice(0, 3);
+    const featured = popular.items[0] || recent.items[0];
+    if (featured) {
+      document.querySelector("#featured-title").textContent = featured.title;
+      document.querySelector("#featured-meta").textContent = [
+        featured.release_year,
+        featured.genres?.map(genre => genre.name).join(" · "),
+        featured.average_rating != null ? `Оценка зрителей ${Number(featured.average_rating).toFixed(1)}/10` : "",
+      ].filter(Boolean).join(" · ");
+      document.querySelector("#featured-link").href = `#/movies/${featured.id}`;
+      document.querySelector("#featured-link").textContent = "Подробнее о фильме";
+    }
+    const art = recent.items.slice(0, 3);
     if (art.length) document.querySelector("#hero-art-grid").innerHTML = art.map(movie => posterMarkup(movie, true)).join("");
-    document.querySelector("#popular-grid").innerHTML = movies.length ? `<div class="movie-grid">${movies.slice(0,5).map(movie => posterMarkup(movie)).join("")}</div>` : emptyMarkup("Каталог пока пуст");
+    const renderShelf = (items, title) => items.length
+      ? `<div class="movie-grid">${items.map(movie => posterMarkup(movie)).join("")}</div>`
+      : emptyMarkup(title, "Добавьте фильмы, чтобы наполнить эту подборку.");
+    document.querySelector("#popular-grid").innerHTML = renderShelf(popular.items, "Пока нет популярных фильмов");
+    document.querySelector("#recent-grid").innerHTML = renderShelf(recent.items, "Каталог пока пуст");
+    document.querySelector("#top-rated-grid").innerHTML = renderShelf(topRated.items, "Пока нет оценённых фильмов");
   } catch (error) {
     if (!isCurrentRoute(routeVersion)) return;
-    document.querySelector("#popular-grid").innerHTML = emptyMarkup("Не удалось загрузить каталог", error.message);
+    for (const id of ["popular-grid", "recent-grid", "top-rated-grid"]) {
+      document.querySelector(`#${id}`).innerHTML = emptyMarkup("Не удалось загрузить каталог", error.message);
+    }
   }
 }
 
@@ -354,50 +378,70 @@ async function catalogPage(routeVersion) {
     <div class="catalog-header"><div><h1>Каталог фильмов</h1><p>Ищите и фильтруйте свою подборку.</p></div></div>
     <aside class="catalog-filters" aria-label="Фильтры каталога">
       <h2>Фильтры</h2><div class="filter-group"><span class="filter-group-title">Жанр</span><div class="filter-options" id="genre-options"></div></div>
-      <div class="field"><label for="year-select">Год выпуска</label><select id="year-select"><option value="">Любой год</option></select></div>
+      <div class="field"><label for="year-select">Год выпуска</label><input id="year-select" type="number" min="1888" max="2100" step="1" placeholder="Любой год" value="${escapeHtml(state.catalog.year)}"></div>
+      <div class="field"><label for="rating-select">Минимальная оценка пользователей</label><select id="rating-select"><option value="">Любая оценка</option><option value="6">6+/10</option><option value="7">7+/10</option><option value="8">8+/10</option></select></div>
       <button class="button button-secondary" type="button" id="reset-catalog">Сбросить</button>
     </aside>
     <section class="catalog-results">
-      <div class="catalog-toolbar"><div class="field search-field"><label class="visually-hidden" for="catalog-search">Поиск</label><input id="catalog-search" type="search" placeholder="Поиск по названию" value="${escapeHtml(state.catalog.search)}"></div><div class="field"><label class="visually-hidden" for="catalog-sort">Сортировка</label><select id="catalog-sort"><option value="id" ${state.catalog.sort==="id"?"selected":""}>По каталогу</option><option value="newest" ${state.catalog.sort==="newest"?"selected":""}>Сначала новые</option><option value="oldest" ${state.catalog.sort==="oldest"?"selected":""}>Сначала старые</option></select></div></div>
+      <div class="catalog-toolbar"><div class="field search-field"><label class="visually-hidden" for="catalog-search">Поиск</label><input id="catalog-search" type="search" placeholder="Поиск по названию" value="${escapeHtml(state.catalog.search)}"></div><div class="field"><label class="visually-hidden" for="catalog-sort">Сортировка</label><select id="catalog-sort"><option value="recent">Недавно добавленные</option><option value="popular">Популярные</option><option value="rating">По оценке</option><option value="newest">По году выпуска</option><option value="title">По названию</option></select></div></div>
       <div class="results-count" id="results-count"></div><div id="catalog-grid">${skeletonGrid(10)}</div><div class="pagination" id="catalog-pagination"></div>
     </section>
   </div>`;
 
   try {
-    const [movies, genres] = await Promise.all([loadAllMovies(routeVersion), api("/genres")]);
+    const genres = await api("/genres");
     if (!isCurrentRoute(routeVersion)) return;
-    state.movies = movies;
     state.genres = genres;
     const genreOptions = `<button class="chip ${!state.catalog.genre ? "active" : ""}" type="button" data-genre="">Все</button>` + genres.map(g => `<button class="chip ${state.catalog.genre===g.name ? "active" : ""}" type="button" data-genre="${escapeHtml(g.name)}">${escapeHtml(g.name)}</button>`).join("");
     document.querySelector("#genre-options").innerHTML = genreOptions;
-    const yearSelect = document.querySelector("#year-select");
-    [...new Set(movies.map(m => m.release_year).filter(Boolean))].sort((a,b)=>b-a).forEach(year => yearSelect.add(new Option(year, year)));
-    yearSelect.value = state.catalog.year;
+    document.querySelector("#rating-select").value = state.catalog.minRating;
+    document.querySelector("#catalog-sort").value = state.catalog.sort;
   } catch (error) {
     if (!isCurrentRoute(routeVersion)) return;
     document.querySelector("#catalog-grid").innerHTML = emptyMarkup("Не удалось загрузить каталог", error.message);
     return;
   }
-  renderCatalog();
+  renderCatalog(routeVersion);
 }
 
-function renderCatalog() {
+async function renderCatalog(routeVersion = currentRouteVersion) {
   if (!document.querySelector("#catalog-grid")) return;
-  let movies = [...state.movies];
-  const query = state.catalog.search.trim().toLocaleLowerCase("ru");
-  if (query) movies = movies.filter(m => m.title.toLocaleLowerCase("ru").includes(query));
-  if (state.catalog.genre) movies = movies.filter(m => m.genres.some(g => g.name === state.catalog.genre));
-  if (state.catalog.year) movies = movies.filter(m => String(m.release_year) === state.catalog.year);
-  if (state.catalog.sort === "newest") movies.sort((a,b)=>(b.release_year||0)-(a.release_year||0));
-  if (state.catalog.sort === "oldest") movies.sort((a,b)=>(a.release_year||0)-(b.release_year||0));
+  const requestVersion = ++catalogRequestVersion;
+  const pageSize = 12;
+  const params = new URLSearchParams({
+    limit: String(pageSize),
+    offset: String((state.catalog.page - 1) * pageSize),
+    sort: state.catalog.sort,
+  });
+  if (state.catalog.search.trim()) params.set("search", state.catalog.search.trim());
+  if (state.catalog.genre) params.set("genre", state.catalog.genre);
+  if (state.catalog.year) params.set("year", state.catalog.year);
+  if (state.catalog.minRating) params.set("min_rating", state.catalog.minRating);
 
-  const pageSize = 10;
-  const pages = Math.max(1, Math.ceil(movies.length / pageSize));
-  state.catalog.page = Math.min(state.catalog.page, pages);
-  const visible = movies.slice((state.catalog.page-1)*pageSize, state.catalog.page*pageSize);
-  document.querySelector("#results-count").textContent = `${movies.length} ${movies.length===1?"фильм":movies.length<5?"фильма":"фильмов"}`;
-  document.querySelector("#catalog-grid").innerHTML = visible.length ? `<div class="movie-grid">${visible.map(movie => posterMarkup(movie)).join("")}</div>` : emptyMarkup("Ничего не найдено", "Попробуйте изменить параметры поиска.");
-  document.querySelector("#catalog-pagination").innerHTML = pages > 1 ? `<button class="icon-button" type="button" data-page="${state.catalog.page-1}" ${state.catalog.page<=1?"disabled":""} aria-label="Предыдущая">‹</button><span>${state.catalog.page} / ${pages}</span><button class="icon-button" type="button" data-page="${state.catalog.page+1}" ${state.catalog.page>=pages?"disabled":""} aria-label="Следующая">›</button>` : "";
+  document.querySelector("#results-count").textContent = "Загрузка каталога…";
+  document.querySelector("#catalog-grid").innerHTML = skeletonGrid(pageSize);
+  try {
+    const result = await api(`/catalog?${params}`);
+    if (!isCurrentRoute(routeVersion) || requestVersion !== catalogRequestVersion) return;
+    state.movies = result.items;
+    const pages = Math.max(1, Math.ceil(result.total / pageSize));
+    if (state.catalog.page > pages) {
+      state.catalog.page = pages;
+      return renderCatalog(routeVersion);
+    }
+    document.querySelector("#results-count").textContent = `${result.total} ${result.total===1?"фильм":result.total<5?"фильма":"фильмов"}`;
+    document.querySelector("#catalog-grid").innerHTML = result.items.length
+      ? `<div class="movie-grid">${result.items.map(movie => posterMarkup(movie)).join("")}</div>`
+      : emptyMarkup("Ничего не найдено", "Попробуйте изменить параметры поиска.");
+    document.querySelector("#catalog-pagination").innerHTML = pages > 1
+      ? `<button class="icon-button" type="button" data-page="${state.catalog.page-1}" ${state.catalog.page<=1?"disabled":""} aria-label="Предыдущая">‹</button><span>${state.catalog.page} / ${pages}</span><button class="icon-button" type="button" data-page="${state.catalog.page+1}" ${state.catalog.page>=pages?"disabled":""} aria-label="Следующая">›</button>`
+      : "";
+  } catch (error) {
+    if (!isCurrentRoute(routeVersion) || requestVersion !== catalogRequestVersion) return;
+    document.querySelector("#results-count").textContent = "";
+    document.querySelector("#catalog-grid").innerHTML = emptyMarkup("Не удалось загрузить каталог", error.message);
+    document.querySelector("#catalog-pagination").innerHTML = "";
+  }
 }
 
 function emptyMarkup(title, text = "Вернитесь к каталогу и выберите фильм.") {
@@ -530,6 +574,10 @@ async function loadAdminSection(section, routeVersion) {
       const data = await api("/admin/users?page=1&size=100");
       if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Поиск по имени или email"><select id="admin-role"><option value="">Все роли</option><option value="user">Пользователи</option><option value="admin">Администраторы</option></select><select id="admin-status"><option value="">Любой статус</option><option value="active">Активные</option><option value="blocked">Заблокированные</option></select></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Роль</th><th>Статус</th><th>Регистрация</th><th>Действия</th></tr></thead><tbody>${data.items.map(u=>`<tr data-admin-user="${u.id}" data-search="${escapeHtml((u.username||"")+" "+u.email).toLowerCase()}" data-role="${u.role}" data-status="${u.is_active?"active":"blocked"}"><td>${u.id}</td><td><b>${escapeHtml(u.username||"Без имени")}</b><small>${escapeHtml(u.email)}</small></td><td>${u.role}</td><td><span class="admin-status ${u.is_active?"is-active":"is-blocked"}">${u.is_active?"Активен":"Заблокирован"}</span></td><td>${new Date(u.created_at).toLocaleDateString("ru-RU")}</td><td class="admin-actions"><button data-user-edit="${u.id}">Изменить</button><button data-user-role="${u.id}" data-role="${u.role}">${u.role==="admin"?"Снять админа":"Сделать админом"}</button><button data-user-status="${u.id}" data-active="${u.is_active}">${u.is_active?"Заблокировать":"Разблокировать"}</button><button class="danger" data-user-delete="${u.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      host.querySelectorAll(`tr[data-admin-user="${state.user.id}"] [data-user-role], tr[data-admin-user="${state.user.id}"] [data-user-status], tr[data-admin-user="${state.user.id}"] [data-user-delete]`).forEach(button => {
+        button.disabled = true;
+        button.title = "Нельзя менять собственную роль, блокировать или удалять себя";
+      });
       return;
     }
     if (section === "movies") {
@@ -741,7 +789,7 @@ document.addEventListener("click", async event => {
   if (genreButton) { state.catalog.genre=genreButton.dataset.genre; state.catalog.page=1; document.querySelectorAll("[data-genre]").forEach(b=>b.classList.toggle("active",b===genreButton)); renderCatalog(); return; }
 
   if (event.target.closest("#reset-catalog")) {
-    state.catalog = { search:"", genre:"", year:"", sort:"id", page:1 };
+    state.catalog = { search:"", genre:"", year:"", minRating:"", sort:"recent", page:1 };
     route();
     return;
   }
@@ -806,7 +854,17 @@ document.addEventListener("change", event => {
     const role=document.querySelector("#admin-role")?.value||"", status=document.querySelector("#admin-status")?.value||"";
     document.querySelectorAll("#admin-content tbody tr[data-admin-user]").forEach(row=>row.hidden=!!((role&&row.dataset.role!==role)||(status&&row.dataset.status!==status)));
   }
-  if (event.target.id==="year-select") { state.catalog.year=event.target.value; state.catalog.page=1; renderCatalog(); }
+  if (event.target.id==="year-select") {
+    if (event.target.value && !event.target.checkValidity()) {
+      toast("Укажите год от 1888 до 2100", "error");
+      event.target.value = state.catalog.year;
+      return;
+    }
+    state.catalog.year=event.target.value;
+    state.catalog.page=1;
+    renderCatalog();
+  }
+  if (event.target.id==="rating-select") { state.catalog.minRating=event.target.value; state.catalog.page=1; renderCatalog(); }
   if (event.target.id==="catalog-sort") { state.catalog.sort=event.target.value; state.catalog.page=1; renderCatalog(); }
 });
 

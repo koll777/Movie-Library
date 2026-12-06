@@ -233,6 +233,7 @@ http://127.0.0.1:8000
 
 | Метод | Endpoint | Назначение |
 |---|---|---|
+| GET | `/catalog` | Фильтрованный и сортируемый каталог с пагинацией (`search`, `genre`, `year`, `min_rating`, `sort`, `limit`, `offset`) |
 | GET | `/movies` | Получить список фильмов |
 | GET | `/movies/{movie_id}` | Получить фильм по ID |
 | POST | `/movies` | Создать фильм |

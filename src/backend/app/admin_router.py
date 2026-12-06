@@ -1,6 +1,7 @@
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -23,6 +24,7 @@ from app.rating_parser import fetch_external_rating, RatingProviderError
 
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
+_rating_sync_lock = Lock()
 
 
 def add_audit(
@@ -127,7 +129,12 @@ def list_users(
 ):
     query = db.query(User)
     if search:
-        query = query.filter(User.username.ilike(f"%{search}%"))
+        query = query.filter(
+            or_(
+                User.username.ilike(f"%{search}%"),
+                User.email.ilike(f"%{search}%"),
+            )
+        )
     if email:
         query = query.filter(User.email.ilike(f"%{email}%"))
     if role:
@@ -224,9 +231,20 @@ def update_user(
 
 def ensure_not_last_admin(db: Session, user: User) -> None:
     if user.role == "admin":
-        admin_count = db.query(func.count(User.id)).filter(User.role == "admin").scalar() or 0
-        if admin_count <= 1:
+        admins = (
+            db.query(User.id)
+            .filter(User.role == "admin")
+            .order_by(User.id)
+            .with_for_update()
+            .all()
+        )
+        if len(admins) <= 1:
             raise HTTPException(status_code=409, detail="Нельзя изменить роль или статус последнего администратора")
+
+
+def ensure_not_self(admin: User, target: User) -> None:
+    if admin.id == target.id:
+        raise HTTPException(status_code=409, detail="Нельзя изменить или удалить собственную учётную запись через админ-панель")
 
 
 @router.patch("/users/{user_id}/role")
@@ -239,6 +257,8 @@ def change_role(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
+    if data.role != user.role:
+        ensure_not_self(admin, user)
     if data.role == "admin" and user.role != "admin":
         user.role = "admin"
     elif data.role == "user" and user.role == "admin":
@@ -260,6 +280,8 @@ def change_status(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
+    if not data.is_active and user.is_active:
+        ensure_not_self(admin, user)
     if not data.is_active and user.role == "admin":
         ensure_not_last_admin(db, user)
     user.is_active = data.is_active
@@ -278,6 +300,7 @@ def delete_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
+    ensure_not_self(admin, user)
     ensure_not_last_admin(db, user)
     add_audit(db, admin, "delete", "user", user.id)
     db.delete(user)
@@ -706,34 +729,39 @@ def sync_external_ratings(
     admin: User = Depends(require_admin),
 ):
     """Update external ratings for all movies; failures for individual titles do not stop the batch."""
-    movies = db.query(Movie).order_by(Movie.id).all()
-    results = {"checked": 0, "updated": 0, "not_found": 0, "errors": []}
-    for movie in movies:
-        results["checked"] += 1
-        try:
-            external = fetch_external_rating(movie.title, movie.release_year, movie.omdb_lookup)
-            if external is None:
-                results["not_found"] += 1
-                continue
-            if external.get("rating") is not None:
-                movie.external_rating = external["rating"]
-                movie.external_rating_source = external["source"]
-                movie.external_rating_url = external["url"]
-                movie.external_rating_votes = external.get("votes")
-            movie.external_rating_updated_at = external["updated_at"]
-            if external.get("poster_url"):
-                movie.poster_url = external["poster_url"]
-            results["updated"] += 1
-        except RatingProviderError as exc:
-            results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": str(exc)})
-            if not exc.fatal:
-                continue
-            break
-        except Exception:
-            results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": "Ошибка обработки оценки"})
-    add_audit(db, admin, "sync_external_ratings", "movie", None, results)
-    commit_or_rollback(db)
-    return results
+    if not _rating_sync_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Массовое обновление оценок уже выполняется")
+    try:
+        movies = db.query(Movie).order_by(Movie.id).all()
+        results = {"checked": 0, "updated": 0, "not_found": 0, "errors": []}
+        for movie in movies:
+            results["checked"] += 1
+            try:
+                external = fetch_external_rating(movie.title, movie.release_year, movie.omdb_lookup)
+                if external is None:
+                    results["not_found"] += 1
+                    continue
+                if external.get("rating") is not None:
+                    movie.external_rating = external["rating"]
+                    movie.external_rating_source = external["source"]
+                    movie.external_rating_url = external["url"]
+                    movie.external_rating_votes = external.get("votes")
+                movie.external_rating_updated_at = external["updated_at"]
+                if external.get("poster_url"):
+                    movie.poster_url = external["poster_url"]
+                results["updated"] += 1
+            except RatingProviderError as exc:
+                results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": str(exc)})
+                if not exc.fatal:
+                    continue
+                break
+            except Exception:
+                results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": "Ошибка обработки оценки"})
+        add_audit(db, admin, "sync_external_ratings", "movie", None, results)
+        commit_or_rollback(db)
+        return results
+    finally:
+        _rating_sync_lock.release()
 
 
 @router.post("/movies/{movie_id}/sync-rating")

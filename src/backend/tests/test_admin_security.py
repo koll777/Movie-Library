@@ -13,6 +13,12 @@ import pytest
 from fastapi import HTTPException
 
 from app.admin_schemas import AdminUserUpdate, RoleUpdate
+from app.admin_router import (
+    _rating_sync_lock,
+    ensure_not_last_admin,
+    ensure_not_self,
+    sync_external_ratings,
+)
 from app.schemas import MovieCreate, UserCreate, UserLogin
 from app.security import require_admin
 from app.main import login_user, register_user
@@ -28,6 +34,48 @@ def test_require_admin_rejects_regular_user():
 def test_require_admin_accepts_admin():
     user = SimpleNamespace(role="admin")
     assert require_admin(user) is user
+
+
+def test_admin_cannot_disable_or_delete_own_account():
+    admin = SimpleNamespace(id=7)
+    with pytest.raises(HTTPException) as error:
+        ensure_not_self(admin, SimpleNamespace(id=7))
+    assert error.value.status_code == 409
+
+    ensure_not_self(admin, SimpleNamespace(id=8))
+
+
+def test_last_admin_cannot_be_demoted_or_blocked():
+    class LockedAdminQuery:
+        def filter(self, *_conditions):
+            return self
+
+        def order_by(self, *_columns):
+            return self
+
+        def with_for_update(self):
+            return self
+
+        def all(self):
+            return [(1,)]
+
+    class FakeDatabase:
+        def query(self, *_columns):
+            return LockedAdminQuery()
+
+    with pytest.raises(HTTPException) as error:
+        ensure_not_last_admin(FakeDatabase(), SimpleNamespace(role="admin"))
+    assert error.value.status_code == 409
+
+
+def test_bulk_rating_sync_rejects_a_concurrent_run():
+    _rating_sync_lock.acquire()
+    try:
+        with pytest.raises(HTTPException) as error:
+            sync_external_ratings(db=None, admin=None)
+        assert error.value.status_code == 409
+    finally:
+        _rating_sync_lock.release()
 
 
 def test_registration_schema_cannot_set_role():

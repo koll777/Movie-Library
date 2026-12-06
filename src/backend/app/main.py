@@ -1,6 +1,7 @@
 import logging
 import os
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -169,6 +170,62 @@ def get_movies(
     movies = query.order_by(Movie.id).offset(offset).limit(limit).all()
 
     return serialize_movies_with_rating_stats(db, movies)
+
+
+@app.get("/catalog", tags=["Movies"])
+def get_catalog(
+    search: str | None = Query(default=None, max_length=255),
+    genre: str | None = Query(default=None, max_length=100),
+    year: int | None = Query(default=None, gt=0),
+    min_rating: float | None = Query(default=None, ge=1, le=10),
+    sort: Literal["popular", "recent", "rating", "newest", "title"] = "recent",
+    limit: int = Query(default=12, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    rating_stats = (
+        db.query(
+            Rating.movie_id.label("movie_id"),
+            func.avg(Rating.score).label("average_rating"),
+            func.count(Rating.id).label("ratings_count"),
+        )
+        .group_by(Rating.movie_id)
+        .subquery()
+    )
+    query = (
+        db.query(Movie)
+        .outerjoin(rating_stats, rating_stats.c.movie_id == Movie.id)
+        .options(selectinload(Movie.genres))
+    )
+
+    if search:
+        query = query.filter(Movie.title.ilike(f"%{search.strip()}%"))
+    if genre:
+        query = query.filter(Movie.genres.any(Genre.name == genre))
+    if year is not None:
+        query = query.filter(Movie.release_year == year)
+    if min_rating is not None:
+        query = query.filter(rating_stats.c.average_rating >= min_rating)
+
+    total = query.order_by(None).count()
+    if sort == "popular":
+        query = query.order_by(func.coalesce(rating_stats.c.ratings_count, 0).desc(), Movie.id.desc())
+    elif sort == "rating":
+        query = query.order_by(func.coalesce(rating_stats.c.average_rating, 0).desc(), Movie.id.desc())
+    elif sort == "newest":
+        query = query.order_by(Movie.release_year.desc().nullslast(), Movie.id.desc())
+    elif sort == "title":
+        query = query.order_by(func.lower(Movie.title), Movie.id)
+    else:
+        query = query.order_by(Movie.id.desc())
+
+    movies = query.offset(offset).limit(limit).all()
+    return {
+        "items": serialize_movies_with_rating_stats(db, movies),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @app.get("/movies/{movie_id}", response_model=MovieResponse, tags=["Movies"])
