@@ -1,13 +1,12 @@
 from fastapi import FastAPI, Depends, HTTPException, Query, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.middleware.cors import CORSMiddleware
-from jwt.exceptions import InvalidTokenError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
+import os
 
 from app.database import engine, get_db
-from app.models import User, Movie, Genre, Rating, Favorite
+from app.models import User, Movie, Genre, Rating, Favorite, AdminAuditLog
 from app.schemas import (
     UserCreate,
     UserResponse,
@@ -28,8 +27,10 @@ from app.security import (
     hash_password,
     verify_password,
     create_access_token,
-    decode_access_token,
+    get_current_user,
+    require_admin,
 )
+from app.admin_router import router as admin_router
 
 
 openapi_tags = [
@@ -40,10 +41,26 @@ openapi_tags = [
     {"name": "Favorites", "description": "Избранные фильмы текущего пользователя."},
     {"name": "Ratings", "description": "Оценки текущего пользователя."},
     {"name": "System", "description": "Состояние приложения и базы данных."},
+    {"name": "Admin", "description": "Административное управление и аналитика."},
 ]
 
 app = FastAPI(title="Кинотека", openapi_tags=openapi_tags)
-bearer_scheme = HTTPBearer(auto_error=False)
+app.include_router(admin_router)
+
+
+def add_admin_audit(
+    db: Session,
+    admin: User,
+    action: str,
+    entity_type: str,
+    entity_id: int,
+) -> None:
+    db.add(AdminAuditLog(
+        admin_id=admin.id,
+        action=action,
+        entity_type=entity_type,
+        entity_id=entity_id,
+    ))
 
 @app.on_event("startup")
 def startup_seed_catalog():
@@ -52,6 +69,20 @@ def startup_seed_catalog():
         seed_data()
     except Exception as error:
         print("Предзаполнение каталога пропущено:", error)
+    try:
+        admin_email = os.getenv("ADMIN_EMAIL")
+        if admin_email:
+            from app.database import SessionLocal
+            db = SessionLocal()
+            try:
+                user = db.query(User).filter(User.email == admin_email).first()
+                if user and user.role != "admin":
+                    user.role = "admin"
+                    db.commit()
+            finally:
+                db.close()
+    except Exception as error:
+        print("Назначение администратора пропущено:", error)
 
 app.add_middleware(
     CORSMiddleware,
@@ -119,7 +150,8 @@ def get_movie(movie_id: int, db: Session = Depends(get_db)):
 )
 def create_movie(
     movie_data: MovieCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
 ):
     genres = []
     if movie_data.genre_ids:
@@ -143,6 +175,8 @@ def create_movie(
     )
 
     db.add(new_movie)
+    db.flush()
+    add_admin_audit(db, admin, "create", "movie", new_movie.id)
     db.commit()
     db.refresh(new_movie)
 
@@ -153,7 +187,8 @@ def create_movie(
 def update_movie(
     movie_id: int,
     movie_data: MovieUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
 ):
     movie = db.query(Movie).options(
         selectinload(Movie.genres)
@@ -183,7 +218,7 @@ def update_movie(
     movie.director = movie_data.director
     movie.poster_url = movie_data.poster_url
     movie.genres = genres
-
+    add_admin_audit(db, admin, "update", "movie", movie.id)
     db.commit()
     db.refresh(movie)
 
@@ -195,7 +230,11 @@ def update_movie(
     status_code=status.HTTP_204_NO_CONTENT,
     tags=["Movies"],
 )
-def delete_movie(movie_id: int, db: Session = Depends(get_db)) -> None:
+def delete_movie(
+    movie_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> None:
     movie = db.query(Movie).filter(Movie.id == movie_id).first()
 
     if movie is None:
@@ -217,6 +256,7 @@ def delete_movie(movie_id: int, db: Session = Depends(get_db)) -> None:
             detail="Нельзя удалить фильм, связанный с оценками или избранным"
         )
 
+    add_admin_audit(db, admin, "delete", "movie", movie.id)
     db.delete(movie)
     db.commit()
 
@@ -248,7 +288,8 @@ def get_genre(genre_id: int, db: Session = Depends(get_db)):
 )
 def create_genre(
     genre_data: GenreCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
 ):
     existing_genre = db.query(Genre).filter(
         Genre.name == genre_data.name
@@ -262,6 +303,8 @@ def create_genre(
 
     new_genre = Genre(name=genre_data.name)
     db.add(new_genre)
+    db.flush()
+    add_admin_audit(db, admin, "create", "genre", new_genre.id)
     db.commit()
     db.refresh(new_genre)
 
@@ -273,7 +316,11 @@ def create_genre(
     status_code=status.HTTP_204_NO_CONTENT,
     tags=["Genres"],
 )
-def delete_genre(genre_id: int, db: Session = Depends(get_db)) -> None:
+def delete_genre(
+    genre_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> None:
     genre = db.query(Genre).options(
         selectinload(Genre.movies)
     ).filter(Genre.id == genre_id).first()
@@ -284,6 +331,7 @@ def delete_genre(genre_id: int, db: Session = Depends(get_db)) -> None:
             detail="Жанр не найден"
         )
 
+    add_admin_audit(db, admin, "delete", "genre", genre.id)
     db.delete(genre)
     db.commit()
 
@@ -329,7 +377,9 @@ def register_user(
     new_user = User(
         username=user_data.username,
         email=user_data.email,
-        password_hash=hash_password(user_data.password)
+        password_hash=hash_password(user_data.password),
+        role="user",
+        is_active=True,
     )
 
     db.add(new_user)
@@ -355,47 +405,13 @@ def login_user(
             detail="Неверный email или пароль",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Пользователь заблокирован",
+        )
 
     return TokenResponse(access_token=create_access_token(user.id))
-
-
-def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: Session = Depends(get_db)
-) -> User:
-    if credentials is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Требуется токен Bearer",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    try:
-        payload = decode_access_token(credentials.credentials)
-    except InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Невалидный или истёкший токен",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    subject = payload.get("sub")
-    if not isinstance(subject, str) or not subject.isdecimal():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Невалидный или истёкший токен",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    user = db.query(User).filter(User.id == int(subject)).first()
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Пользователь не найден",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    return user
 
 
 @app.put(
