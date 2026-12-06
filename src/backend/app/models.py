@@ -10,6 +10,7 @@ from sqlalchemy import (
     Table,
     Boolean,
     DateTime,
+    Float,
 )
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
@@ -70,6 +71,12 @@ class Movie(Base):
     release_year = Column(Integer)
     director = Column(String(150))
     poster_url = Column(String(500))
+    omdb_lookup = Column(String(255), nullable=True)
+    external_rating = Column(Float, nullable=True)
+    external_rating_source = Column(String(50), nullable=True)
+    external_rating_url = Column(String(500), nullable=True)
+    external_rating_votes = Column(String(50), nullable=True)
+    external_rating_updated_at = Column(DateTime(timezone=True), nullable=True)
 
     ratings = relationship("Rating", back_populates="movie")
     favorites = relationship("Favorite", back_populates="movie")
@@ -157,5 +164,21 @@ class AdminAuditLog(Base):
         server_default="now()",
         index=True,
     )
+
+    admin = relationship("User")
+
+
+class RatingSyncRun(Base):
+    __tablename__ = "rating_sync_runs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    checked = Column(Integer, nullable=False, default=0)
+    updated = Column(Integer, nullable=False, default=0)
+    not_found = Column(Integer, nullable=False, default=0)
+    errors = Column(Integer, nullable=False, default=0)
+    status = Column(String(20), nullable=False, default="completed")
+    started_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    finished_at = Column(DateTime(timezone=True), nullable=True)
 
     admin = relationship("User")

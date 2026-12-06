@@ -1,18 +1,26 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class AdminUserUpdate(BaseModel):
     username: str | None = Field(default=None, min_length=3, max_length=50)
-    email: str | None = Field(default=None, max_length=100)
+    email: EmailStr | None = Field(default=None, max_length=100)
 
     @field_validator("email")
     @classmethod
-    def validate_email(cls, value: str | None) -> str | None:
-        if value is not None and not value.strip():
-            raise ValueError("Email не может быть пустым")
+    def validate_email(cls, value: EmailStr | None) -> EmailStr | None:
+        return value.lower() if value is not None else None
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Имя пользователя не должно быть пустым")
         return value
 
 

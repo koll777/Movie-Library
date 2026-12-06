@@ -2,6 +2,7 @@
 
 import getpass
 import os
+import re
 import socket
 import secrets
 import subprocess
@@ -24,6 +25,7 @@ REQUIRED_ENV_VARS = (
     "POSTGRES_PASSWORD",
     "JWT_SECRET_KEY",
 )
+OPTIONAL_ENV_VARS = ("ADMIN_EMAIL", "OMDB_API_KEY")
 DEFAULT_ENV_VALUES = {
     "DB_HOST": "localhost",
     "DB_PORT": "5433",
@@ -42,7 +44,7 @@ def _quote_env_value(value: str) -> str:
 
 
 def _format_env_entry(key: str, value: str) -> str:
-    if key in ("POSTGRES_PASSWORD", "JWT_SECRET_KEY"):
+    if value and key in ("POSTGRES_PASSWORD", "JWT_SECRET_KEY", "OMDB_API_KEY"):
         value = _quote_env_value(value)
     return f"{key}={value}\n"
 
@@ -129,7 +131,7 @@ def _read_env_values(path: Path) -> tuple[dict[str, str], set[str]]:
             continue
         key, value = line.split("=", 1)
         key = key.strip()
-        if key in present and key in REQUIRED_ENV_VARS:
+        if key in present and key in REQUIRED_ENV_VARS + OPTIONAL_ENV_VARS:
             raise SetupError(f"В существующем .env повторяется параметр {key}.")
         present.add(key)
         value = value.strip()
@@ -164,6 +166,12 @@ def _prepare_env_file(path: Path) -> bool:
         elif key not in present_keys:
             values_to_set[key] = ""
 
+    admin_email = _prompt_admin_email(existing_values.get("ADMIN_EMAIL", ""))
+    omdb_api_key = _prompt_omdb_key(existing_values.get("OMDB_API_KEY", ""))
+    for key, value in (("ADMIN_EMAIL", admin_email), ("OMDB_API_KEY", omdb_api_key)):
+        if key not in present_keys or existing_values.get(key, "") != value:
+            values_to_set[key] = value
+
     if not values_to_set:
         return False
 
@@ -179,6 +187,8 @@ def _prepare_env_file(path: Path) -> bool:
             **DEFAULT_ENV_VALUES,
             "POSTGRES_PASSWORD": values_to_set["POSTGRES_PASSWORD"],
             "JWT_SECRET_KEY": values_to_set["JWT_SECRET_KEY"],
+            "ADMIN_EMAIL": values_to_set.get("ADMIN_EMAIL", admin_email),
+            "OMDB_API_KEY": values_to_set.get("OMDB_API_KEY", omdb_api_key),
         }
         try:
             _write_new_env_file(path, ordered_values)
@@ -189,6 +199,30 @@ def _prepare_env_file(path: Path) -> bool:
         except OSError as error:
             raise SetupError("Не удалось безопасно создать корневой .env.") from error
     return True
+
+
+def _prompt_admin_email(current: str) -> str:
+    if current:
+        prompt = "Email администратора уже настроен (Enter — оставить без изменений): "
+    else:
+        prompt = "Email аккаунта администратора (Enter — пропустить): "
+
+    while True:
+        value = input(prompt).strip()
+        if not value:
+            return current
+        if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+            return value
+        print("Введите корректный email или оставьте поле пустым.")
+
+
+def _prompt_omdb_key(current: str) -> str:
+    if current:
+        prompt = "OMDb API key уже настроен (Enter — оставить; ввод скрыт): "
+    else:
+        prompt = "OMDb API key (необязательно, Enter — пропустить; ввод скрыт): "
+    value = getpass.getpass(prompt).strip()
+    return value or current
 
 
 def _ask_database_password() -> str:
@@ -273,6 +307,15 @@ def _read_postgres_password() -> str:
     return password
 
 
+def _postgres_password_update_sql(password: str) -> str:
+    encoded_password = password.encode("utf-8").hex()
+    return (
+        "SELECT format('ALTER ROLE postgres WITH PASSWORD %L', "
+        f"convert_from(decode('{encoded_password}', 'hex'), 'UTF8'))\n"
+        "\\gexec\n"
+    )
+
+
 def _wait_for_database(timeout_seconds: int = 120) -> None:
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
@@ -307,16 +350,19 @@ def _sync_postgres_password() -> None:
             "-T",
             "db",
             "psql",
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
             "-U",
             "postgres",
             "-d",
             "kinoteka",
-            "-c",
-            f"ALTER USER postgres WITH PASSWORD '{password}'",
         ),
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        input=_postgres_password_update_sql(password),
+        text=True,
         check=False,
     )
     if result.returncode != 0:

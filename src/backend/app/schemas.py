@@ -7,6 +7,19 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
 
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Имя пользователя не должно быть пустым")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> EmailStr:
+        return value.lower()
+
 
 class UserResponse(BaseModel):
     id: int
@@ -33,6 +46,24 @@ class PasswordChange(BaseModel):
 
 class PasswordChangeResponse(BaseModel):
     message: str
+
+
+class UserProfileUpdate(BaseModel):
+    username: str = Field(min_length=3, max_length=50)
+    email: EmailStr
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Имя пользователя не должно быть пустым")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> EmailStr:
+        return value.lower()
 
 
 class TokenResponse(BaseModel):
@@ -65,7 +96,24 @@ class MovieCreate(BaseModel):
     release_year: int | None = None
     director: str | None = Field(default=None, max_length=150)
     poster_url: str | None = Field(default=None, max_length=500)
+    omdb_lookup: str | None = Field(default=None, max_length=255)
     genre_ids: list[PositiveInt] = Field(default_factory=list)
+
+    @field_validator("title")
+    @classmethod
+    def normalize_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Название фильма не должно быть пустым")
+        return value
+
+    @field_validator("omdb_lookup")
+    @classmethod
+    def normalize_omdb_lookup(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
     @field_validator("genre_ids")
     @classmethod
@@ -86,6 +134,13 @@ class MovieResponse(BaseModel):
     release_year: int | None = None
     director: str | None = None
     poster_url: str | None = None
+    external_rating: float | None = None
+    external_rating_source: str | None = None
+    external_rating_url: str | None = None
+    external_rating_votes: str | None = None
+    external_rating_updated_at: datetime | None = None
+    average_rating: float | None = None
+    ratings_count: int = 0
     genres: list[GenreResponse] = []
 
     model_config = {"from_attributes": True}
