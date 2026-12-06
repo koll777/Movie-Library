@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
+COMPOSE_FILE = ROOT / "src" / "docker-compose.yml"
 REQUIRED_ENV_VARS = (
     "DB_HOST",
     "DB_PORT",
@@ -223,6 +224,18 @@ def _run(command: list[str], error_message: str) -> None:
         raise SetupError(error_message)
 
 
+def _compose_command(*arguments: str) -> list[str]:
+    return [
+        "docker",
+        "compose",
+        "--env-file",
+        str(ENV_FILE),
+        "-f",
+        str(COMPOSE_FILE),
+        *arguments,
+    ]
+
+
 def _start_docker_desktop() -> None:
     if sys.platform == "darwin":
         subprocess.Popen(["open", "-a", "Docker"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -265,9 +278,7 @@ def _wait_for_database(timeout_seconds: int = 120) -> None:
     while time.monotonic() < deadline:
         try:
             subprocess.run(
-                [
-                    "docker",
-                    "compose",
+                _compose_command(
                     "exec",
                     "-T",
                     "db",
@@ -276,7 +287,7 @@ def _wait_for_database(timeout_seconds: int = 120) -> None:
                     "postgres",
                     "-d",
                     "kinoteka",
-                ],
+                ),
                 cwd=ROOT,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -291,9 +302,7 @@ def _wait_for_database(timeout_seconds: int = 120) -> None:
 def _sync_postgres_password() -> None:
     password = _read_postgres_password()
     result = subprocess.run(
-        [
-            "docker",
-            "compose",
+        _compose_command(
             "exec",
             "-T",
             "db",
@@ -304,7 +313,7 @@ def _sync_postgres_password() -> None:
             "kinoteka",
             "-c",
             f"ALTER USER postgres WITH PASSWORD '{password}'",
-        ],
+        ),
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -324,7 +333,7 @@ def _start_frontend() -> None:
     if _port_is_open("127.0.0.1", 5500):
         return
 
-    frontend_dir = ROOT / "frontend"
+    frontend_dir = ROOT / "src" / "frontend"
     log_path = ROOT / "frontend.log"
     log_file = log_path.open("a", encoding="utf-8")
     process = subprocess.Popen(
@@ -383,7 +392,7 @@ def main() -> int:
 
         print("Проверяю Docker Compose...", flush=True)
         _run(
-            ["docker", "compose", "config", "--quiet"],
+            _compose_command("config", "--quiet"),
             "Не удалось проверить Docker Compose. Проверьте конфигурацию проекта.",
         )
         print("Подготавливаю хранилище базы данных...", flush=True)
@@ -394,7 +403,7 @@ def main() -> int:
 
         print("Запускаю PostgreSQL...", flush=True)
         _run(
-            ["docker", "compose", "up", "-d", "db"],
+            _compose_command("up", "-d", "db"),
             "Не удалось запустить PostgreSQL.",
         )
         _wait_for_database()
@@ -402,7 +411,7 @@ def main() -> int:
 
         print("Собираю и запускаю backend...", flush=True)
         _run(
-            ["docker", "compose", "up", "--build", "-d", "backend"],
+            _compose_command("up", "--build", "-d", "backend"),
             "Не удалось собрать или запустить backend.",
         )
         _wait_for_backend()

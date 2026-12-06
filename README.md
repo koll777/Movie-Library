@@ -55,26 +55,28 @@
 Movie-Library/
 ├── install.py
 ├── uninstall.py
-├── backend/
-│   ├── app/
-│   │   ├── main.py
-│   │   ├── database.py
-│   │   ├── models.py
-│   │   ├── schemas.py
-│   │   ├── security.py
-│   │   ├── seed.py
-│   │   └── ...
-│   ├── alembic/
-│   ├── requirements.txt
-│   └── Dockerfile
-├── frontend/
-│   ├── index.html
-│   ├── css/
-│   ├── js/app.js
-│   └── images/
-├── docker-compose.yml
+├── Кинотека.docx
 ├── .env
-├── .env.example
+├── src/
+│   ├── backend/
+│   │   ├── app/
+│   │   │   ├── main.py
+│   │   │   ├── database.py
+│   │   │   ├── models.py
+│   │   │   ├── schemas.py
+│   │   │   ├── security.py
+│   │   │   ├── seed.py
+│   │   │   └── ...
+│   │   ├── alembic/
+│   │   ├── requirements.txt
+│   │   └── Dockerfile
+│   ├── frontend/
+│   │   ├── index.html
+│   │   ├── css/
+│   │   ├── js/app.js
+│   │   └── images/
+│   ├── docker-compose.yml
+│   └── .env.example
 └── README.md
 ```
 
@@ -82,7 +84,7 @@ Movie-Library/
 
 ## Frontend — дизайн-прототип
 
-В `frontend/` находится адаптивный интерфейс Cinema Premium на HTML, CSS и JavaScript без сборщика. Интерфейс подключён к реальному FastAPI Backend: используются каталог и жанры, JWT-регистрация и вход, профиль и смена пароля, избранное и личные оценки.
+В `src/frontend/` находится адаптивный интерфейс Cinema Premium на HTML, CSS и JavaScript без сборщика. Интерфейс подключён к реальному FastAPI Backend: используются каталог и жанры, JWT-регистрация и вход, профиль и смена пароля, избранное и личные оценки.
 
 Обычный запуск всего проекта выполняется установщиком из корневой папки:
 
@@ -157,7 +159,7 @@ POSTGRES_PASSWORD=<введённый пароль>
 JWT_SECRET_KEY=<сгенерированный секрет>
 ```
 
-Не публикуйте `.env`, пароль PostgreSQL или JWT-секрет. Файл `backend/.env` не используется.
+Не публикуйте `.env`, пароль PostgreSQL или JWT-секрет. Файлы `.env` внутри папок исходного кода не используются.
 
 ## Запуск через Docker
 
@@ -171,7 +173,7 @@ python3 install.py
 Проверить состояние контейнеров:
 
 ```bash
-docker compose ps
+docker compose --env-file .env -f src/docker-compose.yml ps
 ```
 
 Контейнер базы данных должен перейти в состояние `healthy`, а Backend — быть запущен.
@@ -179,13 +181,13 @@ docker compose ps
 Посмотреть логи Backend:
 
 ```bash
-docker compose logs backend
+docker compose --env-file .env -f src/docker-compose.yml logs backend
 ```
 
 Посмотреть логи базы данных:
 
 ```bash
-docker compose logs db
+docker compose --env-file .env -f src/docker-compose.yml logs db
 ```
 
 ## Проверка работы
@@ -310,13 +312,13 @@ ADMIN_EMAIL=admin@example.com
 Применение миграций выполняется автоматически при запуске Backend-контейнера:
 
 ```bash
-docker compose exec backend alembic upgrade head
+docker compose --env-file .env -f src/docker-compose.yml exec backend alembic upgrade head
 ```
 
 Для отката одной миграции можно выполнить:
 
 ```bash
-docker compose exec backend alembic downgrade -1
+docker compose --env-file .env -f src/docker-compose.yml exec backend alembic downgrade -1
 ```
 
 Все маршруты группы `/admin` требуют JWT действующего администратора. В Swagger UI нажмите
@@ -344,19 +346,19 @@ docker compose exec backend alembic downgrade -1
 Чтобы остановить контейнеры, не удаляя данные базы:
 
 ```bash
-docker compose stop
+docker compose --env-file .env -f src/docker-compose.yml stop
 ```
 
 Чтобы снова запустить уже созданные контейнеры:
 
 ```bash
-docker compose start
+docker compose --env-file .env -f src/docker-compose.yml start
 ```
 
 Чтобы остановить и удалить контейнеры и сеть Compose, сохранив постоянный Volume базы данных:
 
 ```bash
-docker compose down
+docker compose --env-file .env -f src/docker-compose.yml down
 ```
 
 Frontend-сервер запускается установщиком в отдельном процессе. На macOS остановить его можно так:
@@ -366,7 +368,7 @@ lsof -nP -iTCP:5500 -sTCP:LISTEN
 kill <PID>
 ```
 
-**Не используйте `docker compose down -v` и не удаляйте Volume `kinoteka_postgres_data`, если хотите сохранить данные PostgreSQL.**
+**Не используйте `docker compose --env-file .env -f src/docker-compose.yml down -v` и не удаляйте Volume `kinoteka_postgres_data`, если хотите сохранить данные PostgreSQL.**
 
 ## Полное удаление
 
@@ -392,19 +394,19 @@ python3 uninstall.py --yes
 
 ## Запуск Backend без Docker
 
-Этот способ предназначен для локального запуска Python-приложения. Для него PostgreSQL должен быть доступен с компьютера, а параметры подключения в `backend/.env` должны указывать на локальный адрес и опубликованный порт базы:
+Этот способ предназначен для локального запуска Python-приложения. Для него PostgreSQL должен быть доступен с компьютера, а параметры подключения в корневом `.env` должны указывать на локальный адрес и опубликованный порт базы:
 
 ```env
 DB_HOST=localhost
 DB_PORT=5433
 ```
 
-Параметры `DB_NAME`, `DB_USER`, `POSTGRES_PASSWORD` и `JWT_SECRET_KEY` берутся из корневого `.env`. Отдельный `backend/.env` не нужен.
+Параметры `DB_NAME`, `DB_USER`, `POSTGRES_PASSWORD` и `JWT_SECRET_KEY` берутся из корневого `.env`. Отдельный `src/backend/.env` не нужен.
 
 Из корневой папки проекта:
 
 ```bash
-cd backend
+cd src/backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -414,7 +416,7 @@ uvicorn app.main:app --reload
 Для Windows PowerShell активация виртуального окружения:
 
 ```powershell
-cd backend
+cd src/backend
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -430,6 +432,6 @@ uvicorn app.main:app --reload
 PostgreSQL хранит данные в Docker Volume `kinoteka_postgres_data`. Контейнер можно пересоздать, не удаляя Volume: данные останутся в нём.
 
 - Не удаляйте Volume, если в базе есть нужные данные.
-- Не используйте `docker compose down -v` для обычной остановки проекта.
+- Не используйте `docker compose --env-file .env -f src/docker-compose.yml down -v` для обычной остановки проекта.
 - Не меняйте пароль существующей базы простым изменением `.env`: переменная `POSTGRES_PASSWORD` применяется при первоначальной инициализации хранилища и сама по себе не меняет пароль уже созданного пользователя PostgreSQL.
 - Для подключения Backend к БД внутри Compose используются `DB_HOST=db` и `DB_PORT=5432`; для локального запуска Python на компьютере — `DB_HOST=localhost` и `DB_PORT=5433`.

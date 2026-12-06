@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
+COMPOSE_FILE = ROOT / "src" / "docker-compose.yml"
 FRONTEND_PID_FILE = ROOT / "frontend.pid"
 FRONTEND_LOG_FILE = ROOT / "frontend.log"
 VOLUME_NAME = "kinoteka_postgres_data"
@@ -97,7 +98,18 @@ def remove_docker_resources() -> bool:
         return False
 
     subprocess.run(
-        ["docker", "compose", "down", "--rmi", "local", "--volumes"],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(ENV_FILE),
+            "-f",
+            str(COMPOSE_FILE),
+            "down",
+            "--rmi",
+            "local",
+            "--volumes",
+        ],
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

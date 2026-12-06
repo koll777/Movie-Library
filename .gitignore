@@ -12,6 +12,7 @@ venv/
 # Кэш Python
 __pycache__/
 *.py[cod]
+.pytest_cache/
 
 # Резервные копии
 *.dump
