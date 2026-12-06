@@ -19,7 +19,7 @@ from app.admin_router import (
     ensure_not_self,
     sync_external_ratings,
 )
-from app.schemas import MovieCreate, UserCreate, UserLogin
+from app.schemas import MovieCreate, UserCreate, UserLogin, UserProfileUpdate
 from app.security import require_admin
 from app.main import login_user, register_user
 
@@ -43,6 +43,15 @@ def test_admin_cannot_disable_or_delete_own_account():
     assert error.value.status_code == 409
 
     ensure_not_self(admin, SimpleNamespace(id=8))
+
+
+def test_profile_update_normalizes_name_and_email():
+    profile = UserProfileUpdate(
+        username="  Movie Fan  ",
+        email="MOVIEFAN@EXAMPLE.COM",
+    )
+    assert profile.username == "Movie Fan"
+    assert str(profile.email) == "moviefan@example.com"
 
 
 def test_last_admin_cannot_be_demoted_or_blocked():

@@ -9,14 +9,18 @@ from sqlalchemy.orm import sessionmaker, DeclarativeBase
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
 
 # Формируем адрес подключения
-DATABASE_URL = URL.create(
-    drivername="postgresql+psycopg",
-    username=os.getenv("DB_USER"),
-    password=os.getenv("DB_PASSWORD") or os.getenv("POSTGRES_PASSWORD"),
-    host=os.getenv("DB_HOST"),
-    port=int(os.getenv("DB_PORT")),
-    database=os.getenv("DB_NAME"),
-)
+DATABASE_URL_VALUE = os.getenv("DATABASE_URL")
+if DATABASE_URL_VALUE:
+    DATABASE_URL = DATABASE_URL_VALUE
+else:
+    DATABASE_URL = URL.create(
+        drivername="postgresql+psycopg",
+        username=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD") or os.getenv("POSTGRES_PASSWORD"),
+        host=os.getenv("DB_HOST"),
+        port=int(os.getenv("DB_PORT")),
+        database=os.getenv("DB_NAME"),
+    )
 
 # Создаем подключение
 engine = create_engine(DATABASE_URL)

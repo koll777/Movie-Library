@@ -11,8 +11,13 @@ import urllib.parse
 import urllib.request
 import json
 import unicodedata
+import logging
+import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
+
+
+logger = logging.getLogger(__name__)
 
 
 class RatingProviderError(Exception):
@@ -91,16 +96,39 @@ def fetch_external_rating(
         headers={"User-Agent": "MovieLibrary/1.0 (external rating lookup)"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=8) as response:
-            if response.status != 200:
-                raise RatingProviderError(f"OMDb вернул HTTP {response.status}")
-            payload = json.loads(response.read(1_000_000).decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if exc.code in {401, 403}:
-            raise RatingProviderError("OMDb отклонил API-ключ", fatal=True) from exc
-        raise RatingProviderError("Не удалось получить данные от OMDb") from exc
-    except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RatingProviderError("Не удалось получить данные от OMDb") from exc
+        retries = max(0, min(int(os.getenv("OMDB_RETRIES", "2")), 5))
+    except (TypeError, ValueError):
+        retries = 2
+    try:
+        timeout = max(2, min(float(os.getenv("OMDB_TIMEOUT", "8")), 30))
+    except (TypeError, ValueError):
+        timeout = 8
+    last_error: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise RatingProviderError(f"OMDb вернул HTTP {response.status}")
+                payload = json.loads(response.read(1_000_000).decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code in {401, 403}:
+                raise RatingProviderError("OMDb отклонил API-ключ", fatal=True) from exc
+            logger.warning("OMDb HTTP %s for title %r (attempt %s)", exc.code, title, attempt + 1)
+            if attempt < retries:
+                time.sleep(0.25 * (attempt + 1))
+                continue
+            raise RatingProviderError("Не удалось получить данные от OMDb") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            last_error = exc
+            logger.warning("OMDb request failed for title %r (attempt %s): %s", title, attempt + 1, exc)
+            if attempt < retries:
+                time.sleep(0.25 * (attempt + 1))
+                continue
+            raise RatingProviderError("Не удалось получить данные от OMDb") from exc
+    else:
+        raise RatingProviderError("Не удалось получить данные от OMDb") from last_error
 
     if not isinstance(payload, dict):
         return None

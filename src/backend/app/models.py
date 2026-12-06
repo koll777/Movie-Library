@@ -166,3 +166,19 @@ class AdminAuditLog(Base):
     )
 
     admin = relationship("User")
+
+
+class RatingSyncRun(Base):
+    __tablename__ = "rating_sync_runs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    checked = Column(Integer, nullable=False, default=0)
+    updated = Column(Integer, nullable=False, default=0)
+    not_found = Column(Integer, nullable=False, default=0)
+    errors = Column(Integer, nullable=False, default=0)
+    status = Column(String(20), nullable=False, default="completed")
+    started_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+
+    admin = relationship("User")

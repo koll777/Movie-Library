@@ -159,6 +159,8 @@ POSTGRES_PASSWORD=<введённый пароль>
 JWT_SECRET_KEY=<сгенерированный секрет>
 ADMIN_EMAIL=<email для роли администратора>
 OMDB_API_KEY=<необязательный ключ OMDb>
+OMDB_TIMEOUT=8
+OMDB_RETRIES=2
 ```
 
 Установщик попросит email аккаунта администратора. Email можно оставить пустым и указать позже.

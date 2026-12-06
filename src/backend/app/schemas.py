@@ -48,6 +48,24 @@ class PasswordChangeResponse(BaseModel):
     message: str
 
 
+class UserProfileUpdate(BaseModel):
+    username: str = Field(min_length=3, max_length=50)
+    email: EmailStr
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Имя пользователя не должно быть пустым")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> EmailStr:
+        return value.lower()
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"

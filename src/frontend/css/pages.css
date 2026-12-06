@@ -55,6 +55,17 @@
 .password-card { padding:24px; }
 .password-card h2 { margin:0 0 20px; font-size:20px; }
 .password-form { display:grid; gap:14px; }
+.profile-settings { display:grid; gap:16px; }
+.profile-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:18px 0; }
+.profile-stats div { display:grid; gap:2px; padding:10px 4px; border:1px solid var(--color-border); border-radius:10px; background:var(--color-bg); }
+.profile-stats strong { font-size:18px; }
+.profile-stats span { color:var(--color-muted); font-size:10px; }
+.confirm-message { margin:0; color:var(--color-muted); line-height:1.7; }
+.admin-chart { margin-top:16px; }
+.chart-bars { height:170px; display:flex; align-items:flex-end; gap:8px; overflow-x:auto; padding-top:12px; }
+.chart-bar { min-width:54px; height:100%; display:grid; grid-template-rows:24px 1fr 24px; align-items:end; text-align:center; color:var(--color-muted); font-size:11px; }
+.chart-bar i { width:100%; height:var(--bar-height); max-height:120px; border-radius:8px 8px 2px 2px; background:linear-gradient(180deg,var(--color-gold-hover),var(--color-gold)); }
+.chart-bar b { color:var(--color-text); font-size:11px; }
 @media (max-width:1050px) {
   .hero-art-grid { grid-template-columns:repeat(3,120px); }
   .catalog-layout { grid-template-columns:190px 1fr; gap:20px; }

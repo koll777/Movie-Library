@@ -30,6 +30,8 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in the root .env file}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       OMDB_API_KEY: ${OMDB_API_KEY:-}
+      OMDB_TIMEOUT: ${OMDB_TIMEOUT:-8}
+      OMDB_RETRIES: ${OMDB_RETRIES:-2}
     ports:
       - "8000:8000"
     depends_on:

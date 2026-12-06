@@ -16,6 +16,7 @@ from app.models import (
     Genre,
     Movie,
     Rating,
+    RatingSyncRun,
     User,
 )
 from app.schemas import GenreCreate, MovieCreate, MovieUpdate
@@ -94,6 +95,18 @@ def dashboard(
         .order_by(Movie.release_year)
         .all()
     )
+    recent_users = (
+        db.query(User)
+        .order_by(User.created_at.desc(), User.id.desc())
+        .limit(5)
+        .all()
+    )
+    recent_logs = (
+        db.query(AdminAuditLog)
+        .order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc())
+        .limit(8)
+        .all()
+    )
 
     return {
         "users": db.query(func.count(User.id)).scalar() or 0,
@@ -111,6 +124,26 @@ def dashboard(
         "popular_movies": [{"id": movie_id, "title": title, "ratings_count": count} for movie_id, title, count in popular_movies],
         "top_rated_movies": [{"id": movie_id, "title": title, "average_rating": round(float(avg), 2), "ratings_count": count} for movie_id, title, avg, count in top_rated],
         "popular_genres": [{"id": genre_id, "name": name, "movies_count": count} for genre_id, name, count in popular_genres],
+        "recent_users": [
+            {
+                "id": user.id,
+                "username": user.username,
+                "email": user.email,
+                "role": user.role,
+                "created_at": user.created_at,
+            }
+            for user in recent_users
+        ],
+        "recent_actions": [
+            {
+                "id": log.id,
+                "action": log.action,
+                "entity_type": log.entity_type,
+                "entity_id": log.entity_id,
+                "created_at": log.created_at,
+            }
+            for log in recent_logs
+        ],
     }
 
 
@@ -177,6 +210,14 @@ def get_user(
         .limit(10)
         .all()
     )
+    recent_favorites = (
+        db.query(Favorite)
+        .options(joinedload(Favorite.movie))
+        .filter(Favorite.user_id == user.id)
+        .order_by(Favorite.created_at.desc(), Favorite.id.desc())
+        .limit(10)
+        .all()
+    )
     return {
         "id": user.id,
         "username": user.username,
@@ -195,6 +236,15 @@ def get_user(
                 "created_at": rating.created_at,
             }
             for rating in ratings
+        ],
+        "recent_favorites": [
+            {
+                "id": favorite.id,
+                "movie_id": favorite.movie_id,
+                "movie_title": favorite.movie.title,
+                "created_at": favorite.created_at,
+            }
+            for favorite in recent_favorites
         ],
     }
 
@@ -303,6 +353,8 @@ def delete_user(
     ensure_not_self(admin, user)
     ensure_not_last_admin(db, user)
     add_audit(db, admin, "delete", "user", user.id)
+    db.query(Rating).filter(Rating.user_id == user.id).delete(synchronize_session=False)
+    db.query(Favorite).filter(Favorite.user_id == user.id).delete(synchronize_session=False)
     db.delete(user)
     commit_or_rollback(db)
     return None
@@ -433,9 +485,9 @@ def delete_admin_movie(
     movie = db.query(Movie).filter(Movie.id == movie_id).first()
     if not movie:
         raise HTTPException(status_code=404, detail="Фильм не найден")
-    if db.query(Rating).filter(Rating.movie_id == movie_id).first() or db.query(Favorite).filter(Favorite.movie_id == movie_id).first():
-        raise HTTPException(status_code=409, detail="Нельзя удалить фильм, связанный с оценками или избранным")
     add_audit(db, admin, "delete", "movie", movie.id)
+    db.query(Rating).filter(Rating.movie_id == movie_id).delete(synchronize_session=False)
+    db.query(Favorite).filter(Favorite.movie_id == movie_id).delete(synchronize_session=False)
     db.delete(movie)
     commit_or_rollback(db)
     return None
@@ -504,6 +556,12 @@ def delete_admin_genre(
     genre = db.query(Genre).filter(Genre.id == genre_id).first()
     if not genre:
         raise HTTPException(status_code=404, detail="Жанр не найден")
+    movies_count = db.query(func.count(Movie.id)).join(Genre.movies).filter(Genre.id == genre_id).scalar() or 0
+    if movies_count:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Жанр используется в {movies_count} фильмах. Сначала снимите его с фильмов.",
+        )
     add_audit(db, admin, "delete", "genre", genre.id)
     db.delete(genre)
     commit_or_rollback(db)
@@ -723,6 +781,37 @@ def list_audit_logs(
     return {"items": items, "total": total, "page": page, "size": size}
 
 
+@router.get("/rating-sync/status")
+def rating_sync_status(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    latest = db.query(RatingSyncRun).order_by(RatingSyncRun.started_at.desc(), RatingSyncRun.id.desc()).first()
+    running = not _rating_sync_lock.acquire(blocking=False)
+    if running:
+        pass
+    else:
+        _rating_sync_lock.release()
+    if latest is None:
+        return {
+            "running": running,
+            "latest": None,
+        }
+    return {
+        "running": running,
+        "latest": {
+            "id": latest.id,
+            "checked": latest.checked,
+            "updated": latest.updated,
+            "not_found": latest.not_found,
+            "errors": latest.errors,
+            "status": latest.status,
+            "started_at": latest.started_at,
+            "finished_at": latest.finished_at,
+        },
+    }
+
+
 @router.post("/ratings/sync")
 def sync_external_ratings(
     db: Session = Depends(get_db),
@@ -731,6 +820,10 @@ def sync_external_ratings(
     """Update external ratings for all movies; failures for individual titles do not stop the batch."""
     if not _rating_sync_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Массовое обновление оценок уже выполняется")
+    sync_run = RatingSyncRun(admin_id=admin.id, status="running")
+    db.add(sync_run)
+    db.commit()
+    db.refresh(sync_run)
     try:
         movies = db.query(Movie).order_by(Movie.id).all()
         results = {"checked": 0, "updated": 0, "not_found": 0, "errors": []}
@@ -757,9 +850,20 @@ def sync_external_ratings(
                 break
             except Exception:
                 results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": "Ошибка обработки оценки"})
+        sync_run.checked = results["checked"]
+        sync_run.updated = results["updated"]
+        sync_run.not_found = results["not_found"]
+        sync_run.errors = len(results["errors"])
+        sync_run.status = "completed"
+        sync_run.finished_at = datetime.now(timezone.utc)
         add_audit(db, admin, "sync_external_ratings", "movie", None, results)
         commit_or_rollback(db)
         return results
+    except Exception:
+        sync_run.status = "failed"
+        sync_run.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        raise
     finally:
         _rating_sync_lock.release()
 

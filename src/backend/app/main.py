@@ -26,6 +26,7 @@ from app.schemas import (
     RatingCreate,
     RatingResponse,
     FavoriteCreate,
+    UserProfileUpdate,
 )
 from app.security import (
     hash_password,
@@ -243,6 +244,27 @@ def get_movie(movie_id: int, db: Session = Depends(get_db)):
     return serialize_movies_with_rating_stats(db, [movie])[0]
 
 
+@app.get("/movies/{movie_id}/similar", response_model=list[MovieResponse], tags=["Movies"])
+def get_similar_movies(movie_id: int, db: Session = Depends(get_db)):
+    movie = db.query(Movie).options(selectinload(Movie.genres)).filter(Movie.id == movie_id).first()
+    if movie is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Фильм не найден")
+    genre_ids = [genre.id for genre in movie.genres]
+    if not genre_ids:
+        return []
+    movies = (
+        db.query(Movie)
+        .join(Movie.genres)
+        .options(selectinload(Movie.genres))
+        .filter(Movie.id != movie_id, Genre.id.in_(genre_ids))
+        .distinct(Movie.id)
+        .order_by(Movie.id.desc())
+        .limit(8)
+        .all()
+    )
+    return serialize_movies_with_rating_stats(db, movies)
+
+
 @app.post(
     "/movies",
     response_model=MovieResponse,
@@ -347,20 +369,9 @@ def delete_movie(
             detail="Фильм не найден"
         )
 
-    has_ratings = db.query(Rating).filter(
-        Rating.movie_id == movie_id
-    ).first()
-    has_favorites = db.query(Favorite).filter(
-        Favorite.movie_id == movie_id
-    ).first()
-
-    if has_ratings or has_favorites:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Нельзя удалить фильм, связанный с оценками или избранным"
-        )
-
     add_admin_audit(db, admin, "delete", "movie", movie.id)
+    db.query(Rating).filter(Rating.movie_id == movie_id).delete(synchronize_session=False)
+    db.query(Favorite).filter(Favorite.movie_id == movie_id).delete(synchronize_session=False)
     db.delete(movie)
     db.commit()
 
@@ -434,7 +445,18 @@ def delete_genre(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Жанр не найден"
         )
-
+    movies_count = (
+        db.query(func.count(Movie.id))
+        .join(Genre.movies)
+        .filter(Genre.id == genre_id)
+        .scalar()
+        or 0
+    )
+    if movies_count:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Жанр используется фильмами. Сначала снимите его с фильмов.",
+        )
     add_admin_audit(db, admin, "delete", "genre", genre.id)
     db.delete(genre)
     db.commit()
@@ -565,6 +587,64 @@ def get_current_user_profile(
     current_user: User = Depends(get_current_user)
 ):
     return current_user
+
+
+@app.patch("/users/me", response_model=UserResponse, tags=["Users"])
+def update_current_user_profile(
+    profile_data: UserProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    existing_username = db.query(User).filter(
+        func.lower(User.username) == profile_data.username.lower(),
+        User.id != current_user.id,
+    ).first()
+    if existing_username:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Имя пользователя уже занято")
+    existing_email = db.query(User).filter(
+        func.lower(User.email) == str(profile_data.email).lower(),
+        User.id != current_user.id,
+    ).first()
+    if existing_email:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email уже занят")
+    current_user.username = profile_data.username
+    current_user.email = str(profile_data.email)
+    db.commit()
+    db.refresh(current_user)
+    return current_user
+
+
+@app.get("/users/me/stats", tags=["Users"])
+def get_current_user_stats(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    average = db.query(func.avg(Rating.score)).filter(Rating.user_id == current_user.id).scalar()
+    ratings_count = db.query(func.count(Rating.id)).filter(Rating.user_id == current_user.id).scalar() or 0
+    favorites_count = db.query(func.count(Favorite.id)).filter(Favorite.user_id == current_user.id).scalar() or 0
+    latest_rating = (
+        db.query(Rating)
+        .options(joinedload(Rating.movie))
+        .filter(Rating.user_id == current_user.id)
+        .order_by(Rating.created_at.desc(), Rating.id.desc())
+        .first()
+    )
+    return {
+        "ratings_count": ratings_count,
+        "favorites_count": favorites_count,
+        "average_rating": round(float(average), 1) if average is not None else None,
+        "latest_rating": (
+            {
+                "id": latest_rating.id,
+                "score": latest_rating.score,
+                "movie_id": latest_rating.movie_id,
+                "movie_title": latest_rating.movie.title,
+                "created_at": latest_rating.created_at,
+            }
+            if latest_rating
+            else None
+        ),
+    }
 
 @app.get("/ratings", response_model=list[RatingResponse], tags=["Ratings"])
 def get_ratings(

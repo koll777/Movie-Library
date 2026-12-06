@@ -151,3 +151,13 @@ def test_provider_movie_not_found_is_a_normal_no_match(monkeypatch):
     payload = {"Response":"False","Error":"Movie not found!"}
     with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
         assert fetch_external_rating("Some Film") is None
+
+
+def test_retry_configuration_is_bounded(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    monkeypatch.setenv("OMDB_RETRIES", "not-a-number")
+    monkeypatch.setenv("OMDB_TIMEOUT", "not-a-number")
+    payload = {"Response":"True","Title":"Some Film","Year":"2020","imdbRating":"7.1","Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
+        result = fetch_external_rating("Some Film", 2020)
+    assert result["rating"] == 7.1

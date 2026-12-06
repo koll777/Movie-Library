@@ -61,6 +61,30 @@ function escapeHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#039;" }[char]));
 }
 
+function showConfirmDialog({ title, message, confirmLabel = "Удалить", danger = true }) {
+  return new Promise(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "site-dialog confirm-dialog";
+    dialog.innerHTML = `<form method="dialog" class="site-dialog-form">
+      <header class="site-dialog-header"><h2>${escapeHtml(title)}</h2><button class="site-dialog-close" type="submit" value="cancel" aria-label="Закрыть">×</button></header>
+      <div class="site-dialog-fields"><p class="confirm-message">${escapeHtml(message)}</p></div>
+      <footer class="site-dialog-footer"><button class="button button-secondary" type="submit" value="cancel">Отмена</button><button class="button ${danger ? "button-danger" : "button-primary"}" type="submit" value="confirm">${escapeHtml(confirmLabel)}</button></footer>
+    </form>`;
+    dialog.addEventListener("close", () => {
+      document.body.classList.remove("modal-open");
+      const confirmed = dialog.returnValue === "confirm";
+      dialog.remove();
+      resolve(confirmed);
+    }, { once: true });
+    dialog.addEventListener("click", event => {
+      if (event.target === dialog) dialog.close("cancel");
+    });
+    document.body.append(dialog);
+    document.body.classList.add("modal-open");
+    dialog.showModal();
+  });
+}
+
 function showAdminInputDialog({ title, fields, submitLabel = "Сохранить" }) {
   return new Promise(resolve => {
     const dialog = document.createElement("dialog");
@@ -465,6 +489,9 @@ async function detailPage(id, routeVersion) {
       <div class="detail-actions"><button class="button ${state.favorites.has(movie.id)?"button-primary":"button-secondary"}" type="button" data-detail-favorite="${movie.id}">${state.favorites.has(movie.id)?"В избранном":"В избранное"}</button></div>
       ${state.token ? `<div class="rating-panel"><div class="rating-panel-label">${existing ? `Ваша оценка: ${existing.score}/10` : "Оцените фильм"}</div><div class="rating-control" id="rating-control">${Array.from({length:10},(_,i)=>`<button type="button" class="${existing?.score===i+1?"active":""}" data-score="${i+1}" aria-label="Оценка ${i+1}">${i+1}</button>`).join("")}</div>${existing?`<button class="button button-danger" type="button" id="delete-rating" data-rating-id="${existing.id}" style="margin-top:10px">Удалить оценку</button>`:""}</div>` : `<p class="detail-description"><a class="button button-secondary" href="#/login">Войдите, чтобы оценить</a></p>`}
       </div></div></section>`;
+    const similar = await api(`/movies/${movie.id}/similar`);
+    if (!isCurrentRoute(routeVersion)) return;
+    app.insertAdjacentHTML("beforeend", `<section class="container home-section"><div class="section-head"><h2>Похожие фильмы</h2><a href="#/catalog">Весь каталог →</a></div>${similar.length ? `<div class="movie-grid">${similar.map(item => posterMarkup(item)).join("")}</div>` : `<p class="admin-hint">Подобные фильмы появятся после добавления новых жанров.</p>`}</section>`);
   } catch (error) {
     if (!isCurrentRoute(routeVersion)) return;
     app.innerHTML = `<div class="container" style="padding:48px 0">${emptyMarkup("Фильм не найден", error.message)}</div>`;
@@ -513,13 +540,23 @@ async function ratingsPage(routeVersion) {
 
 async function profilePage(routeVersion) {
   if (!state.token) { location.hash = "/login"; return; }
-  app.innerHTML = `<div class="container profile-layout"><aside class="profile-card"><div class="profile-avatar" id="profile-avatar">?</div><h1 id="profile-name">Загрузка...</h1><p id="profile-email"></p><button class="button button-danger" type="button" data-action="logout">Выйти из аккаунта</button></aside><section class="password-card"><h2>Смена пароля</h2><form class="password-form" id="password-form" novalidate><div class="field"><label for="current-password">Текущий пароль</label><input id="current-password" name="current_password" type="password" minlength="1" required><div class="field-error"></div></div><div class="field"><label for="new-password">Новый пароль</label><input id="new-password" name="new_password" type="password" minlength="8" maxlength="128" required><div class="field-error"></div></div><button class="button button-primary" type="submit">Изменить пароль</button></form></section></div>`;
+  app.innerHTML = `<div class="container profile-layout">
+    <aside class="profile-card"><div class="profile-avatar" id="profile-avatar">?</div><h1 id="profile-name">Загрузка...</h1><p id="profile-email"></p><div class="profile-stats" id="profile-stats"></div><button class="button button-danger" type="button" data-action="logout">Выйти из аккаунта</button></aside>
+    <section class="profile-settings">
+      <article class="password-card"><h2>Личные данные</h2><form class="password-form" id="profile-form" novalidate><div class="field"><label for="profile-username">Имя пользователя</label><input id="profile-username" name="username" minlength="3" maxlength="50" required><div class="field-error"></div></div><div class="field"><label for="profile-email">Email</label><input id="profile-email" name="email" type="email" required><div class="field-error"></div></div><button class="button button-primary" type="submit">Сохранить данные</button></form></article>
+      <article class="password-card"><h2>Смена пароля</h2><form class="password-form" id="password-form" novalidate><div class="field"><label for="current-password">Текущий пароль</label><input id="current-password" name="current_password" type="password" minlength="1" required><div class="field-error"></div></div><div class="field"><label for="new-password">Новый пароль</label><input id="new-password" name="new_password" type="password" minlength="8" maxlength="128" required><div class="field-error"></div></div><button class="button button-primary" type="submit">Изменить пароль</button></form></article>
+    </section>
+  </div>`;
   try {
-    state.user = await api("/users/me");
+    const [user, stats] = await Promise.all([api("/users/me"), api("/users/me/stats")]);
     if (!isCurrentRoute(routeVersion)) return;
+    state.user = user;
     document.querySelector("#profile-name").textContent = state.user.username;
     document.querySelector("#profile-email").textContent = state.user.email;
     document.querySelector("#profile-avatar").textContent = state.user.username.charAt(0).toUpper?.() || state.user.username.charAt(0);
+    document.querySelector("#profile-username").value = state.user.username;
+    document.querySelector("#profile-email").value = state.user.email;
+    document.querySelector("#profile-stats").innerHTML = `<div><strong>${stats.ratings_count}</strong><span>Оценок</span></div><div><strong>${stats.favorites_count}</strong><span>Избранных</span></div><div><strong>${stats.average_rating ?? "—"}</strong><span>Средняя оценка</span></div>`;
   } catch (error) {
     if (isCurrentRoute(routeVersion)) toast(error.message, "error");
   }
@@ -543,7 +580,7 @@ async function adminPage(section = "dashboard", routeVersion = currentRouteVersi
   const tabs = [
     ["dashboard","Обзор"],["users","Пользователи"],["movies","Фильмы"],
     ["genres","Жанры"],["ratings","Оценки"],["favorites","Избранное"],
-    ["analytics","Аналитика"],["audit-logs","Журнал"]
+    ["analytics","Аналитика"],["audit-logs","Журнал"],["sync","Синхронизация"]
   ];
   app.innerHTML = `<section class="container admin-shell">
     <div class="admin-heading"><div><p class="eyebrow">Управление платформой</p><h1>Админ-панель</h1><p>Контроль каталога, пользователей и активности.</p></div>
@@ -567,13 +604,19 @@ async function loadAdminSection(section, routeVersion) {
         ["Заблокированы",d.blocked_users],["Фильмы",d.movies],["Жанры",d.genres],
         ["Оценки",d.ratings],["Избранное",d.favorites]
       ].map(([label,value])=>`<article class="admin-stat"><span>${label}</span><strong>${value}</strong></article>`).join("")}</div>
-      <div class="admin-panels"><article class="admin-panel"><h2>Популярные фильмы</h2>${adminRows(d.popular_movies||[],x=>`<span>${escapeHtml(x.title)}</span><b>${x.ratings_count} оценок</b>`)}</article><article class="admin-panel"><h2>Лучшие по оценкам</h2>${adminRows(d.top_rated_movies||[],x=>`<span>${escapeHtml(x.title)}</span><b>${x.average_rating}/10 · ${x.ratings_count}</b>`)}</article></div>`;
+      <div class="admin-panels">
+        <article class="admin-panel"><h2>Популярные фильмы</h2>${adminRows(d.popular_movies||[],x=>`<span>${escapeHtml(x.title)}</span><b>${x.ratings_count} оценок</b>`)}</article>
+        <article class="admin-panel"><h2>Лучшие по оценкам</h2>${adminRows(d.top_rated_movies||[],x=>`<span>${escapeHtml(x.title)}</span><b>${x.average_rating}/10 · ${x.ratings_count}</b>`)}</article>
+        <article class="admin-panel"><h2>Недавно зарегистрировались</h2>${adminRows(d.recent_users||[],x=>`<span>${escapeHtml(x.username||x.email)}</span><b>${new Date(x.created_at).toLocaleDateString("ru-RU")}</b>`)}</article>
+        <article class="admin-panel"><h2>Последние действия</h2>${adminRows(d.recent_actions||[],x=>`<span>${escapeHtml(x.action)} · ${escapeHtml(x.entity_type)}</span><b>${x.entity_id??"—"}</b>`)}</article>
+      </div>
+      ${d.movies_by_year?.length ? `<article class="admin-panel admin-chart"><h2>Рост каталога по годам</h2><div class="chart-bars">${d.movies_by_year.map(item=>{const max=Math.max(...d.movies_by_year.map(x=>x.count));return `<div class="chart-bar"><span>${item.year}</span><i style="--bar-height:${Math.max(8,Math.round(item.count/max*100))}%"></i><b>${item.count}</b></div>`}).join("")}</div></article>` : ""}`;
       return;
     }
     if (section === "users") {
       const data = await api("/admin/users?page=1&size=100");
       if (!isCurrentRoute(routeVersion)) return;
-      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Поиск по имени или email"><select id="admin-role"><option value="">Все роли</option><option value="user">Пользователи</option><option value="admin">Администраторы</option></select><select id="admin-status"><option value="">Любой статус</option><option value="active">Активные</option><option value="blocked">Заблокированные</option></select></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Роль</th><th>Статус</th><th>Регистрация</th><th>Действия</th></tr></thead><tbody>${data.items.map(u=>`<tr data-admin-user="${u.id}" data-search="${escapeHtml((u.username||"")+" "+u.email).toLowerCase()}" data-role="${u.role}" data-status="${u.is_active?"active":"blocked"}"><td>${u.id}</td><td><b>${escapeHtml(u.username||"Без имени")}</b><small>${escapeHtml(u.email)}</small></td><td>${u.role}</td><td><span class="admin-status ${u.is_active?"is-active":"is-blocked"}">${u.is_active?"Активен":"Заблокирован"}</span></td><td>${new Date(u.created_at).toLocaleDateString("ru-RU")}</td><td class="admin-actions"><button data-user-edit="${u.id}">Изменить</button><button data-user-role="${u.id}" data-role="${u.role}">${u.role==="admin"?"Снять админа":"Сделать админом"}</button><button data-user-status="${u.id}" data-active="${u.is_active}">${u.is_active?"Заблокировать":"Разблокировать"}</button><button class="danger" data-user-delete="${u.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Поиск по имени или email"><select id="admin-role"><option value="">Все роли</option><option value="user">Пользователи</option><option value="admin">Администраторы</option></select><select id="admin-status"><option value="">Любой статус</option><option value="active">Активные</option><option value="blocked">Заблокированные</option></select></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Роль</th><th>Статус</th><th>Регистрация</th><th>Действия</th></tr></thead><tbody>${data.items.map(u=>`<tr data-admin-user="${u.id}" data-search="${escapeHtml((u.username||"")+" "+u.email).toLowerCase()}" data-role="${u.role}" data-status="${u.is_active?"active":"blocked"}"><td>${u.id}</td><td><b>${escapeHtml(u.username||"Без имени")}</b><small>${escapeHtml(u.email)}</small></td><td>${u.role}</td><td><span class="admin-status ${u.is_active?"is-active":"is-blocked"}">${u.is_active?"Активен":"Заблокирован"}</span></td><td>${new Date(u.created_at).toLocaleDateString("ru-RU")}</td><td class="admin-actions"><button data-user-view="${u.id}">Профиль</button><button data-user-edit="${u.id}">Изменить</button><button data-user-role="${u.id}" data-role="${u.role}">${u.role==="admin"?"Снять админа":"Сделать админом"}</button><button data-user-status="${u.id}" data-active="${u.is_active}">${u.is_active?"Заблокировать":"Разблокировать"}</button><button class="danger" data-user-delete="${u.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       host.querySelectorAll(`tr[data-admin-user="${state.user.id}"] [data-user-role], tr[data-admin-user="${state.user.id}"] [data-user-status], tr[data-admin-user="${state.user.id}"] [data-user-delete]`).forEach(button => {
         button.disabled = true;
         button.title = "Нельзя менять собственную роль, блокировать или удалять себя";
@@ -595,7 +638,7 @@ async function loadAdminSection(section, routeVersion) {
     if (section === "ratings") {
       const data = await api("/admin/ratings?page=1&size=100");
       if (!isCurrentRoute(routeVersion)) return;
-      host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Фильм</th><th>Оценка</th><th>Дата</th><th></th></tr></thead><tbody>${data.items.map(r=>`<tr><td>${r.id}</td><td>${escapeHtml(r.user.username||r.user.email)}</td><td>${escapeHtml(r.movie.title)}</td><td><b>${r.score}/10</b></td><td>${new Date(r.created_at).toLocaleString("ru-RU")}</td><td><button class="danger" data-rating-delete="${r.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      host.innerHTML = `<div class="admin-toolbar"><input id="rating-admin-search" placeholder="Поиск по фильму или пользователю"><select id="rating-admin-score"><option value="">Любая оценка</option>${Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1}/10</option>`).join("")}</select><select id="rating-admin-sort"><option value="desc">Сначала новые</option><option value="asc">Сначала старые</option></select></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Фильм</th><th>Оценка</th><th>Дата</th><th></th></tr></thead><tbody>${data.items.map(r=>`<tr data-rating-row data-search="${escapeHtml((r.user.username||r.user.email)+" "+r.movie.title).toLowerCase()} " data-score="${r.score}" data-created="${r.created_at}"><td>${r.id}</td><td>${escapeHtml(r.user.username||r.user.email)}</td><td>${escapeHtml(r.movie.title)}</td><td><b>${r.score}/10</b></td><td>${new Date(r.created_at).toLocaleString("ru-RU")}</td><td><button class="danger" data-rating-delete="${r.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
     if (section === "favorites") {
@@ -618,6 +661,20 @@ async function loadAdminSection(section, routeVersion) {
       const data = await api("/admin/audit-logs?page=1&size=100");
       if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Дата</th><th>Администратор</th><th>Действие</th><th>Объект</th><th>ID</th><th>Детали</th></tr></thead><tbody>${data.items.map(l=>`<tr><td>${new Date(l.created_at).toLocaleString("ru-RU")}</td><td>${escapeHtml(l.admin?.username||"Удалён")}</td><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.entity_type)}</td><td>${l.entity_id??"—"}</td><td>${escapeHtml(l.details||"—")}</td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
+    if (section === "sync") {
+      const status = await api("/admin/rating-sync/status");
+      if (!isCurrentRoute(routeVersion)) return;
+      const latest = status.latest;
+      host.innerHTML = `<div class="admin-toolbar"><button class="button button-primary" type="button" data-rating-sync ${status.running?"disabled":""}>${status.running?"Синхронизация выполняется…":"Запустить синхронизацию"}</button></div>
+        ${latest ? `<div class="admin-stat-grid">
+          <article class="admin-stat"><span>Обработано</span><strong>${latest.checked}</strong></article>
+          <article class="admin-stat"><span>Обновлено</span><strong>${latest.updated}</strong></article>
+          <article class="admin-stat"><span>Не найдено</span><strong>${latest.not_found}</strong></article>
+          <article class="admin-stat"><span>Ошибок</span><strong>${latest.errors}</strong></article>
+        </div><article class="admin-panel" style="margin-top:16px"><h2>Последняя синхронизация</h2><p class="admin-hint">${latest.status === "completed" ? "Завершена" : "Выполняется или завершилась с ошибкой"} · ${latest.finished_at ? new Date(latest.finished_at).toLocaleString("ru-RU") : new Date(latest.started_at).toLocaleString("ru-RU")}</p></article>`
+        : `<div class="empty-state"><h2>Синхронизация ещё не запускалась</h2><p>Нажмите кнопку выше для обновления внешних рейтингов и постеров через OMDb.</p></div>`}`;
       return;
     }
   } catch (error) {
@@ -679,6 +736,19 @@ document.addEventListener("click", async event => {
   const adminTab = event.target.closest("[data-admin-tab]");
   if (adminTab) { location.hash = `/admin/${adminTab.dataset.adminTab}`; return; }
   if (event.target.closest("[data-admin-refresh]")) { return adminPage((location.hash.split("/")[2] || "dashboard")); }
+  if (event.target.closest("[data-user-view]")) {
+    const id = event.target.closest("[data-user-view]").dataset.userView;
+    try {
+      const user = await api(`/admin/users/${id}`);
+      const ratings = user.recent_ratings?.map(item => `${item.movie_title}: ${item.score}/10`).join("\n") || "Оценок нет";
+      const favorites = user.recent_favorites?.map(item => item.movie_title).join("\n") || "Избранное пусто";
+      await showConfirmDialog({
+        title: `Профиль: ${user.username || user.email}`,
+        message: `Email: ${user.email}\nРоль: ${user.role === "admin" ? "Администратор" : "Пользователь"}\nСтатус: ${user.is_active ? "Активен" : "Заблокирован"}\nОценок: ${user.ratings_count} · Избранного: ${user.favorites_count}\n\nНедавние оценки:\n${ratings}\n\nИзбранное:\n${favorites}`,
+        confirmLabel: "Закрыть",
+      });
+    } catch (error) { toast(error.message, "error"); }
+  }
   if (event.target.closest("[data-user-edit]")) {
     const id=event.target.closest("[data-user-edit]").dataset.userEdit;
     try {
@@ -704,7 +774,8 @@ document.addEventListener("click", async event => {
   }
   if (event.target.closest("[data-user-delete]")) {
     const id=event.target.closest("[data-user-delete]").dataset.userDelete;
-    if(confirm("Удалить пользователя?")) return adminAction(()=>api(`/admin/users/${id}`,{method:"DELETE"}),"Пользователь удалён","users");
+    const confirmed = await showConfirmDialog({title:"Удалить пользователя?", message:"Пользователь и его оценки и избранное будут удалены. Это действие необратимо.", confirmLabel:"Удалить пользователя"});
+    if(confirmed) return adminAction(()=>api(`/admin/users/${id}`,{method:"DELETE"}),"Пользователь удалён","users");
   }
   if (event.target.closest("[data-movie-create]")) {
     try {
@@ -735,7 +806,8 @@ document.addEventListener("click", async event => {
   }
   if (event.target.closest("[data-movie-delete]")) {
     const id=event.target.closest("[data-movie-delete]").dataset.movieDelete;
-    if(confirm("Удалить фильм? Фильмы с оценками или в избранном удалить нельзя.")) return adminAction(()=>api(`/admin/movies/${id}`,{method:"DELETE"}),"Фильм удалён","movies");
+    const confirmed = await showConfirmDialog({title:"Удалить фильм?", message:"Будут удалены сам фильм, его оценки и записи в избранном.", confirmLabel:"Удалить фильм"});
+    if(confirmed) return adminAction(()=>api(`/admin/movies/${id}`,{method:"DELETE"}),"Фильм удалён","movies");
   }
   if (event.target.closest("[data-genre-create]")) {
     const values = await showAdminInputDialog({
@@ -757,11 +829,13 @@ document.addEventListener("click", async event => {
   }
   if (event.target.closest("[data-genre-delete]")) {
     const id=event.target.closest("[data-genre-delete]").dataset.genreDelete;
-    if(confirm("Удалить жанр?")) return adminAction(()=>api(`/admin/genres/${id}`,{method:"DELETE"}),"Жанр удалён","genres");
+    const confirmed = await showConfirmDialog({title:"Удалить жанр?", message:"Удаление возможно только если жанр не используется фильмами.", confirmLabel:"Удалить жанр"});
+    if(confirmed) return adminAction(()=>api(`/admin/genres/${id}`,{method:"DELETE"}),"Жанр удалён","genres");
   }
   if (event.target.closest("[data-rating-delete]")) {
     const id=event.target.closest("[data-rating-delete]").dataset.ratingDelete;
-    if(confirm("Удалить оценку пользователя?")) return adminAction(()=>api(`/admin/ratings/${id}`,{method:"DELETE"}),"Оценка удалена","ratings");
+    const confirmed = await showConfirmDialog({title:"Удалить оценку?", message:"Оценка пользователя будет удалена без возможности восстановления.", confirmLabel:"Удалить оценку"});
+    if(confirmed) return adminAction(()=>api(`/admin/ratings/${id}`,{method:"DELETE"}),"Оценка удалена","ratings");
   }
   if (event.target.closest("[data-rating-sync]")) {
     return syncExternalRatings("/admin/ratings/sync");
@@ -843,6 +917,12 @@ document.addEventListener("input", event => {
     const query=event.target.value.toLocaleLowerCase("ru");
     document.querySelectorAll("#admin-content tbody tr[data-search]").forEach(row=>row.hidden=!row.dataset.search.includes(query));
   }
+  if (event.target.id === "rating-admin-search") {
+    const query = event.target.value.toLocaleLowerCase("ru");
+    document.querySelectorAll("[data-rating-row]").forEach(row => {
+      row.hidden = !row.dataset.search.includes(query);
+    });
+  }
   if (event.target.id==="catalog-search") {
     state.catalog.search=event.target.value; state.catalog.page=1;
     clearTimeout(window.catalogTimer); window.catalogTimer=setTimeout(renderCatalog,180);
@@ -853,6 +933,21 @@ document.addEventListener("change", event => {
   if (["admin-role","admin-status"].includes(event.target.id)) {
     const role=document.querySelector("#admin-role")?.value||"", status=document.querySelector("#admin-status")?.value||"";
     document.querySelectorAll("#admin-content tbody tr[data-admin-user]").forEach(row=>row.hidden=!!((role&&row.dataset.role!==role)||(status&&row.dataset.status!==status)));
+  }
+  if (event.target.id === "rating-admin-score") {
+    const score = event.target.value;
+    document.querySelectorAll("[data-rating-row]").forEach(row => {
+      row.hidden = Boolean(score && row.dataset.score !== score);
+    });
+  }
+  if (event.target.id === "rating-admin-sort") {
+    const tbody = document.querySelector("#admin-content tbody");
+    if (!tbody) return;
+    const rows = [...tbody.querySelectorAll("[data-rating-row]")];
+    rows.sort((a, b) => {
+      const diff = new Date(a.dataset.created).getTime() - new Date(b.dataset.created).getTime();
+      return event.target.value === "asc" ? diff : -diff;
+    }).forEach(row => tbody.append(row));
   }
   if (event.target.id==="year-select") {
     if (event.target.value && !event.target.checkValidity()) {
@@ -869,6 +964,41 @@ document.addEventListener("change", event => {
 });
 
 document.addEventListener("submit", async event => {
+  if (event.target.id==="profile-form") {
+    event.preventDefault();
+    const form = event.target;
+    const submit = form.querySelector("[type='submit']");
+    submit.disabled = true;
+    const formData = new FormData(form);
+    let valid = true;
+    form.querySelectorAll("[required]").forEach(input => {
+      if (!input.checkValidity()) {
+        valid = false;
+        const field = input.closest(".field");
+        field?.classList.add("invalid");
+        const error = field?.querySelector(".field-error");
+        if (error) error.textContent = input.validity.typeMismatch ? "Введите корректный email" : "Заполните это поле";
+      }
+    });
+    if (!valid) { submit.disabled = false; return; }
+    try {
+      state.user = await api("/users/me", {
+        method: "PATCH",
+        body: JSON.stringify({
+          username: String(formData.get("username")).trim(),
+          email: String(formData.get("email")).trim(),
+        }),
+      });
+      renderHeader();
+      toast("Личные данные сохранены");
+      route();
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
   if (event.target.id==="auth-form") {
     event.preventDefault();
     const mode=(location.hash||"#/login").includes("register")?"register":"login";
