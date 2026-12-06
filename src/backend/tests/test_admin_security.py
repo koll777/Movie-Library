@@ -13,8 +13,9 @@ import pytest
 from fastapi import HTTPException
 
 from app.admin_schemas import AdminUserUpdate, RoleUpdate
-from app.schemas import MovieCreate, UserCreate
+from app.schemas import MovieCreate, UserCreate, UserLogin
 from app.security import require_admin
+from app.main import login_user, register_user
 
 
 def test_require_admin_rejects_regular_user():
@@ -69,3 +70,86 @@ def test_admin_user_updates_normalize_names_and_email():
 
     with pytest.raises(ValueError):
         AdminUserUpdate(username="   ")
+
+
+class EmptyQuery:
+    def __init__(self, user=None):
+        self.user = user
+
+    def filter(self, *_conditions):
+        return self
+
+    def first(self):
+        return self.user
+
+
+class FakeDatabase:
+    def __init__(self, user=None):
+        self.user = user
+        self.commits = 0
+
+    def query(self, *_models):
+        return EmptyQuery(self.user)
+
+    def add(self, user):
+        self.added_user = user
+
+    def commit(self):
+        self.commits += 1
+
+    def refresh(self, _user):
+        pass
+
+
+def test_registration_grants_admin_to_configured_email(monkeypatch):
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setattr("app.main.hash_password", lambda _password: "hashed")
+    db = FakeDatabase()
+
+    register_user(
+        UserCreate(
+            username="admin",
+            email="ADMIN@EXAMPLE.COM",
+            password="password123",
+        ),
+        db,
+    )
+
+    assert db.added_user.role == "admin"
+
+
+def test_registration_keeps_other_users_as_regular_users(monkeypatch):
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setattr("app.main.hash_password", lambda _password: "hashed")
+    db = FakeDatabase()
+
+    register_user(
+        UserCreate(
+            username="regular",
+            email="user@example.com",
+            password="password123",
+        ),
+        db,
+    )
+
+    assert db.added_user.role == "user"
+
+
+def test_login_promotes_existing_configured_account(monkeypatch):
+    user = SimpleNamespace(
+        id=1,
+        email="admin@example.com",
+        password_hash="hashed",
+        role="user",
+        is_active=True,
+    )
+    db = FakeDatabase(user)
+    monkeypatch.setenv("ADMIN_EMAIL", "ADMIN@example.com")
+    monkeypatch.setattr("app.main.verify_password", lambda _password, _hashed: True)
+    monkeypatch.setattr("app.main.create_access_token", lambda _user_id: "token")
+
+    result = login_user(UserLogin(email=user.email, password="password123"), db)
+
+    assert result.access_token == "token"
+    assert user.role == "admin"
+    assert db.commits == 1

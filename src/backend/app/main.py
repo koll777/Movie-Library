@@ -75,6 +75,11 @@ def add_admin_audit(
     ))
 
 
+def is_configured_admin(email: str) -> bool:
+    configured_email = os.getenv("ADMIN_EMAIL", "").strip()
+    return bool(configured_email and configured_email.lower() == email.lower())
+
+
 def serialize_movies_with_rating_stats(db: Session, movies: list[Movie]) -> list[dict]:
     if not movies:
         return []
@@ -422,7 +427,7 @@ def register_user(
         username=user_data.username,
         email=user_data.email,
         password_hash=hash_password(user_data.password),
-        role="user",
+        role="admin" if is_configured_admin(user_data.email) else "user",
         is_active=True,
     )
 
@@ -456,6 +461,10 @@ def login_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Пользователь заблокирован",
         )
+    if user.role != "admin" and is_configured_admin(user.email):
+        user.role = "admin"
+        db.commit()
+        db.refresh(user)
 
     return TokenResponse(access_token=create_access_token(user.id))
 
