@@ -58,6 +58,108 @@ function escapeHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#039;" }[char]));
 }
 
+function showAdminInputDialog({ title, fields, submitLabel = "Сохранить" }) {
+  return new Promise(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "site-dialog";
+    dialog.setAttribute("aria-labelledby", "site-dialog-title");
+    dialog.innerHTML = `<form method="dialog" class="site-dialog-form" novalidate>
+      <header class="site-dialog-header">
+        <h2 id="site-dialog-title">${escapeHtml(title)}</h2>
+        <button class="site-dialog-close" type="submit" value="cancel" aria-label="Закрыть">×</button>
+      </header>
+      <div class="site-dialog-fields">${fields.map(field => {
+        const id = `site-dialog-${field.name}`;
+        const control = field.multiline
+          ? `<textarea id="${id}" name="${escapeHtml(field.name)}" rows="${field.rows || 4}" ${field.required ? "required" : ""}>${escapeHtml(field.value || "")}</textarea>`
+          : `<input id="${id}" name="${escapeHtml(field.name)}" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(field.value || "")}" placeholder="${escapeHtml(field.placeholder || "")}" ${field.required ? "required" : ""} ${field.min ? `min="${field.min}"` : ""} ${field.max ? `max="${field.max}"` : ""}>`;
+        return `<div class="site-dialog-field" data-dialog-field="${escapeHtml(field.name)}">
+          <label for="${id}">${escapeHtml(field.label)}</label>
+          ${control}
+          <span class="site-dialog-error" aria-live="polite"></span>
+        </div>`;
+      }).join("")}</div>
+      <footer class="site-dialog-footer">
+        <button class="button button-secondary" type="submit" value="cancel">Отмена</button>
+        <button class="button button-primary" type="submit" value="save">${escapeHtml(submitLabel)}</button>
+      </footer>
+    </form>`;
+
+    const form = dialog.querySelector("form");
+    form.addEventListener("submit", event => {
+      if (event.submitter?.value !== "save") return;
+      const invalid = [...form.querySelectorAll("input, textarea")].find(input =>
+        (input.required && !input.value.trim()) || (input.value.trim() && !input.checkValidity())
+      );
+      if (!invalid) return;
+      event.preventDefault();
+      const field = invalid.closest(".site-dialog-field");
+      field.classList.add("invalid");
+      field.querySelector(".site-dialog-error").textContent = invalid.validity.valueMissing
+        ? "Заполните это поле."
+        : invalid.type === "email"
+          ? "Введите корректный email."
+          : invalid.type === "number"
+            ? "Введите корректный год."
+            : "Проверьте введённое значение.";
+      invalid.focus();
+    });
+    form.addEventListener("input", event => {
+      const field = event.target.closest(".site-dialog-field");
+      if (field) {
+        field.classList.remove("invalid");
+        field.querySelector(".site-dialog-error").textContent = "";
+      }
+    });
+    dialog.addEventListener("click", event => {
+      if (event.target === dialog) dialog.close("cancel");
+    });
+    dialog.addEventListener("close", () => {
+      const values = dialog.returnValue === "save"
+        ? Object.fromEntries(new FormData(form).entries())
+        : null;
+      document.body.classList.remove("modal-open");
+      dialog.remove();
+      resolve(values);
+    }, { once: true });
+
+    document.body.append(dialog);
+    document.body.classList.add("modal-open");
+    dialog.showModal();
+    dialog.querySelector("input, textarea")?.focus();
+  });
+}
+
+function movieDialogFields(movie = {}) {
+  return [
+    { name: "title", label: "Название фильма", value: movie.title, required: true },
+    { name: "release_year", label: "Год выпуска", type: "number", value: movie.release_year || "", min: 1888, max: 2100, placeholder: "Например, 2024" },
+    { name: "director", label: "Режиссёр", value: movie.director },
+    { name: "description", label: "Описание", value: movie.description, multiline: true },
+    { name: "poster_url", label: "URL постера", value: movie.poster_url, placeholder: "https://..." },
+    { name: "genre_ids", label: "ID жанров через запятую", value: movie.genres?.map(genre => genre.id).join(", "), placeholder: "Например, 1, 3" },
+  ];
+}
+
+function moviePayload(values) {
+  const year = String(values.release_year || "").trim();
+  const director = String(values.director || "").trim();
+  const description = String(values.description || "").trim();
+  const poster = String(values.poster_url || "").trim();
+  const genreIds = String(values.genre_ids || "")
+    .split(",")
+    .map(value => Number(value.trim()))
+    .filter(value => Number.isInteger(value) && value > 0);
+  return {
+    title: String(values.title).trim(),
+    release_year: year ? Number(year) : null,
+    director: director || null,
+    description: description || null,
+    poster_url: poster || null,
+    genre_ids: genreIds,
+  };
+}
+
 function posterFallback(movie) {
   return `<div class="poster-fallback"><span>${escapeHtml(movie.title)}</span><small>${movie.release_year || ""}</small></div>`;
 }
@@ -461,11 +563,15 @@ document.addEventListener("click", async event => {
     const id=event.target.closest("[data-user-edit]").dataset.userEdit;
     try {
       const user=await api(`/admin/users/${id}`);
-      const username=prompt("Имя пользователя",user.username||"");
-      if(username===null) return;
-      const email=prompt("Email",user.email||"");
-      if(email===null) return;
-      return adminAction(()=>api(`/admin/users/${id}`,{method:"PATCH",body:JSON.stringify({username:username.trim(),email:email.trim()})}),"Данные пользователя обновлены","users");
+      const values = await showAdminInputDialog({
+        title: "Изменить пользователя",
+        fields: [
+          { name: "username", label: "Имя пользователя", value: user.username || "", required: true },
+          { name: "email", label: "Email", type: "email", value: user.email || "", required: true },
+        ],
+      });
+      if (!values) return;
+      return adminAction(()=>api(`/admin/users/${id}`,{method:"PATCH",body:JSON.stringify({username:values.username.trim(),email:values.email.trim()})}),"Данные пользователя обновлены","users");
     } catch(error) { toast(error.message,"error"); }
   }
   if (event.target.closest("[data-user-role]")) {
@@ -481,25 +587,24 @@ document.addEventListener("click", async event => {
     if(confirm("Удалить пользователя?")) return adminAction(()=>api(`/admin/users/${id}`,{method:"DELETE"}),"Пользователь удалён","users");
   }
   if (event.target.closest("[data-movie-create]")) {
-    const title=prompt("Название фильма"); if(!title?.trim()) return;
-    const year=prompt("Год выпуска (можно оставить пустым)")||"";
-    const director=prompt("Режиссёр (можно оставить пустым)")||"";
-    const description=prompt("Описание (можно оставить пустым)")||"";
-    const poster=prompt("URL постера (можно оставить пустым)")||"";
-    const genreIds=(prompt("ID жанров через запятую (можно пусто)")||"").split(",").map(x=>Number(x.trim())).filter(x=>Number.isInteger(x)&&x>0);
-    return adminAction(()=>api("/admin/movies",{method:"POST",body:JSON.stringify({title:title.trim(),release_year:year?Number(year):null,director:director||null,description:description||null,poster_url:poster||null,genre_ids:genreIds})}),"Фильм добавлен","movies");
+    const values = await showAdminInputDialog({
+      title: "Добавить фильм",
+      fields: movieDialogFields(),
+      submitLabel: "Добавить фильм",
+    });
+    if (!values) return;
+    return adminAction(()=>api("/admin/movies",{method:"POST",body:JSON.stringify(moviePayload(values))}),"Фильм добавлен","movies");
   }
   if (event.target.closest("[data-movie-edit]")) {
     const id=event.target.closest("[data-movie-edit]").dataset.movieEdit;
     try {
       const movie=await api(`/admin/movies/${id}`);
-      const title=prompt("Название фильма",movie.title); if(!title?.trim()) return;
-      const year=prompt("Год выпуска",movie.release_year||"")||"";
-      const director=prompt("Режиссёр",movie.director||"")||"";
-      const description=prompt("Описание",movie.description||"")||"";
-      const poster=prompt("URL постера",movie.poster_url||"")||"";
-      const genreIds=(prompt("ID жанров через запятую",movie.genres.map(g=>g.id).join(","))||"").split(",").map(x=>Number(x.trim())).filter(x=>Number.isInteger(x)&&x>0);
-      return adminAction(()=>api(`/admin/movies/${id}`,{method:"PUT",body:JSON.stringify({title:title.trim(),release_year:year?Number(year):null,director:director||null,description:description||null,poster_url:poster||null,genre_ids:genreIds})}),"Фильм обновлён","movies");
+      const values = await showAdminInputDialog({
+        title: "Изменить фильм",
+        fields: movieDialogFields(movie),
+      });
+      if (!values) return;
+      return adminAction(()=>api(`/admin/movies/${id}`,{method:"PUT",body:JSON.stringify(moviePayload(values))}),"Фильм обновлён","movies");
     } catch(error) { toast(error.message,"error"); }
   }
   if (event.target.closest("[data-movie-delete]")) {
@@ -507,13 +612,22 @@ document.addEventListener("click", async event => {
     if(confirm("Удалить фильм? Фильмы с оценками или в избранном удалить нельзя.")) return adminAction(()=>api(`/admin/movies/${id}`,{method:"DELETE"}),"Фильм удалён","movies");
   }
   if (event.target.closest("[data-genre-create]")) {
-    const name=prompt("Название жанра"); if(!name?.trim()) return;
-    return adminAction(()=>api("/admin/genres",{method:"POST",body:JSON.stringify({name:name.trim()})}),"Жанр добавлен","genres");
+    const values = await showAdminInputDialog({
+      title: "Добавить жанр",
+      fields: [{ name: "name", label: "Название жанра", required: true }],
+      submitLabel: "Добавить жанр",
+    });
+    if (!values) return;
+    return adminAction(()=>api("/admin/genres",{method:"POST",body:JSON.stringify({name:values.name.trim()})}),"Жанр добавлен","genres");
   }
   if (event.target.closest("[data-genre-edit]")) {
-    const b=event.target.closest("[data-genre-edit]"), name=prompt("Название жанра",b.dataset.name);
-    if(!name?.trim()) return;
-    return adminAction(()=>api(`/admin/genres/${b.dataset.genreEdit}`,{method:"PUT",body:JSON.stringify({name:name.trim()})}),"Жанр изменён","genres");
+    const button=event.target.closest("[data-genre-edit]");
+    const values = await showAdminInputDialog({
+      title: "Изменить жанр",
+      fields: [{ name: "name", label: "Название жанра", value: button.dataset.name, required: true }],
+    });
+    if (!values) return;
+    return adminAction(()=>api(`/admin/genres/${button.dataset.genreEdit}`,{method:"PUT",body:JSON.stringify({name:values.name.trim()})}),"Жанр изменён","genres");
   }
   if (event.target.closest("[data-genre-delete]")) {
     const id=event.target.closest("[data-genre-delete]").dataset.genreDelete;
