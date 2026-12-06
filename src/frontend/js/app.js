@@ -3,6 +3,8 @@ const TOKEN_KEY = "kinoteka_access_token";
 const app = document.querySelector("#app");
 const headerActions = document.querySelector("#header-actions");
 const toastStack = document.querySelector("#toast-stack");
+let currentRouteVersion = 0;
+let appInitialized = false;
 
 const state = {
   token: localStorage.getItem(TOKEN_KEY),
@@ -256,8 +258,8 @@ async function loadSession() {
   if (!state.token) return;
   try {
     state.user = await api("/users/me");
-  } catch (_) {
-    clearSession();
+  } catch (error) {
+    toast(error.message, "error");
   }
   renderHeader();
 }
@@ -268,7 +270,9 @@ async function loadPrivateLists() {
     const [favorites, ratings] = await Promise.all([api("/favorites"), api("/ratings")]);
     state.favorites = new Set(favorites.map(movie => movie.id));
     state.ratings = ratings;
-  } catch (_) {}
+  } catch (error) {
+    if (state.token) toast(error.message, "error");
+  }
 }
 
 async function toggleFavorite(movieId) {
@@ -309,24 +313,43 @@ function refreshVisibleFavoriteButtons() {
   });
 }
 
-async function homePage() {
+async function loadAllMovies(routeVersion) {
+  const movies = [];
+  let offset = 0;
+  const pageSize = 100;
+  while (true) {
+    const page = await api(`/movies?limit=${pageSize}&offset=${offset}`);
+    if (!isCurrentRoute(routeVersion)) return null;
+    movies.push(...page);
+    if (page.length < pageSize) return movies;
+    offset += page.length;
+  }
+}
+
+function isCurrentRoute(version) {
+  return version === currentRouteVersion;
+}
+
+async function homePage(routeVersion) {
   app.innerHTML = `<section class="container hero">
     <div class="hero-copy"><p class="eyebrow">Cinema Premium</p><h1>Твой личный <em>мир кино</em></h1><p class="hero-description">Находите истории по настроению, собирайте любимые фильмы и возвращайтесь к тем, которые остаются с вами.</p><div class="hero-actions"><a class="button button-primary" href="#/catalog">Перейти к каталогу</a></div></div>
     <div class="hero-art"><div class="hero-art-grid" id="hero-art-grid">${Array.from({length:3},()=>`<div class="skeleton poster"></div>`).join("")}</div></div>
   </section>
   <section class="container home-section"><div class="section-head"><h2>Популярное в Кинотеке</h2><a href="#/catalog">Весь каталог →</a></div><div id="popular-grid">${skeletonGrid(5)}</div></section>`;
   try {
-    const movies = await api("/movies?limit=100&offset=0");
+    const movies = await loadAllMovies(routeVersion);
+    if (!isCurrentRoute(routeVersion)) return;
     state.movies = movies;
     const art = movies.slice(0, 3);
     if (art.length) document.querySelector("#hero-art-grid").innerHTML = art.map(movie => posterMarkup(movie, true)).join("");
     document.querySelector("#popular-grid").innerHTML = movies.length ? `<div class="movie-grid">${movies.slice(0,5).map(movie => posterMarkup(movie)).join("")}</div>` : emptyMarkup("Каталог пока пуст");
   } catch (error) {
+    if (!isCurrentRoute(routeVersion)) return;
     document.querySelector("#popular-grid").innerHTML = emptyMarkup("Не удалось загрузить каталог", error.message);
   }
 }
 
-async function catalogPage() {
+async function catalogPage(routeVersion) {
   app.innerHTML = `<div class="container catalog-layout">
     <div class="catalog-header"><div><h1>Каталог фильмов</h1><p>Ищите и фильтруйте свою подборку.</p></div></div>
     <aside class="catalog-filters" aria-label="Фильтры каталога">
@@ -341,7 +364,8 @@ async function catalogPage() {
   </div>`;
 
   try {
-    const [movies, genres] = await Promise.all([api("/movies?limit=100&offset=0"), api("/genres")]);
+    const [movies, genres] = await Promise.all([loadAllMovies(routeVersion), api("/genres")]);
+    if (!isCurrentRoute(routeVersion)) return;
     state.movies = movies;
     state.genres = genres;
     const genreOptions = `<button class="chip ${!state.catalog.genre ? "active" : ""}" type="button" data-genre="">Все</button>` + genres.map(g => `<button class="chip ${state.catalog.genre===g.name ? "active" : ""}" type="button" data-genre="${escapeHtml(g.name)}">${escapeHtml(g.name)}</button>`).join("");
@@ -350,6 +374,7 @@ async function catalogPage() {
     [...new Set(movies.map(m => m.release_year).filter(Boolean))].sort((a,b)=>b-a).forEach(year => yearSelect.add(new Option(year, year)));
     yearSelect.value = state.catalog.year;
   } catch (error) {
+    if (!isCurrentRoute(routeVersion)) return;
     document.querySelector("#catalog-grid").innerHTML = emptyMarkup("Не удалось загрузить каталог", error.message);
     return;
   }
@@ -357,6 +382,7 @@ async function catalogPage() {
 }
 
 function renderCatalog() {
+  if (!document.querySelector("#catalog-grid")) return;
   let movies = [...state.movies];
   const query = state.catalog.search.trim().toLocaleLowerCase("ru");
   if (query) movies = movies.filter(m => m.title.toLocaleLowerCase("ru").includes(query));
@@ -378,10 +404,11 @@ function emptyMarkup(title, text = "Вернитесь к каталогу и в
   return `<div class="empty-state"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(text)}</p><a class="button button-primary" href="#/catalog">Перейти в каталог</a></div>`;
 }
 
-async function detailPage(id) {
+async function detailPage(id, routeVersion) {
   app.innerHTML = `<div class="detail-hero"><div class="container">${skeletonGrid(1)}</div></div>`;
   try {
     const movie = await api(`/movies/${id}`);
+    if (!isCurrentRoute(routeVersion)) return;
     const existing = state.ratings.find(r => r.movie_id === movie.id);
     app.innerHTML = `<section class="detail-hero"><div class="container detail-layout">
       ${posterMarkup(movie, false)}
@@ -395,6 +422,7 @@ async function detailPage(id) {
       ${state.token ? `<div class="rating-panel"><div class="rating-panel-label">${existing ? `Ваша оценка: ${existing.score}/10` : "Оцените фильм"}</div><div class="rating-control" id="rating-control">${Array.from({length:10},(_,i)=>`<button type="button" class="${existing?.score===i+1?"active":""}" data-score="${i+1}" aria-label="Оценка ${i+1}">${i+1}</button>`).join("")}</div>${existing?`<button class="button button-danger" type="button" id="delete-rating" data-rating-id="${existing.id}" style="margin-top:10px">Удалить оценку</button>`:""}</div>` : `<p class="detail-description"><a class="button button-secondary" href="#/login">Войдите, чтобы оценить</a></p>`}
       </div></div></section>`;
   } catch (error) {
+    if (!isCurrentRoute(routeVersion)) return;
     app.innerHTML = `<div class="container" style="padding:48px 0">${emptyMarkup("Фильм не найден", error.message)}</div>`;
   }
 }
@@ -408,51 +436,63 @@ async function authPage(mode) {
   <button class="button button-primary button-wide" type="submit">${register?"Зарегистрироваться":"Войти"}</button></form><p class="auth-switch">${register?"Уже есть аккаунт?":"Впервые у нас?"} <a href="#/${register?"login":"register"}">${register?"Войти":"Создать аккаунт"}</a></p></div></div>`;
 }
 
-async function favoritesPage() {
+async function favoritesPage(routeVersion) {
   if (!state.token) { app.innerHTML = emptyMarkup("Нужен вход", "Войдите, чтобы увидеть избранное."); return; }
   app.innerHTML = `<div class="container" style="padding:48px 0 72px"><div class="section-head"><h1 style="margin:0;font-family:var(--font-display);font-size:36px">Избранное</h1></div><div id="favorites-grid">${skeletonGrid(5)}</div></div>`;
   try {
     const movies = await api("/favorites");
+    if (!isCurrentRoute(routeVersion)) return;
     state.favorites = new Set(movies.map(m=>m.id));
     document.querySelector("#favorites-grid").innerHTML = movies.length ? `<div class="movie-grid">${movies.map(movie => posterMarkup(movie)).join("")}</div>` : emptyMarkup("Избранное пусто");
   } catch (error) {
+    if (!isCurrentRoute(routeVersion)) return;
     document.querySelector("#favorites-grid").innerHTML = emptyMarkup("Не удалось загрузить избранное", error.message);
   }
 }
 
-async function ratingsPage() {
+async function ratingsPage(routeVersion) {
   if (!state.token) { app.innerHTML = `<div class="container" style="padding:48px 0">${emptyMarkup("Нужен вход", "Войдите, чтобы увидеть оценки.")}</div>`; return; }
   app.innerHTML = `<div class="container" style="padding:48px 0 72px"><div class="section-head"><h1 style="margin:0;font-family:var(--font-display);font-size:36px">Мои оценки</h1></div>${skeletonGrid(5)}</div>`;
   try {
     const ratings = await api("/ratings");
+    if (!isCurrentRoute(routeVersion)) return;
     state.ratings = ratings;
-    const movies = await api("/movies?limit=100&offset=0");
+    const movies = await loadAllMovies(routeVersion);
+    if (!isCurrentRoute(routeVersion)) return;
     const rated = ratings.map(r => ({...movies.find(m=>m.id===r.movie_id), _rating:r})).filter(m=>m.id);
     app.innerHTML = `<div class="container" style="padding:48px 0 72px"><div class="section-head"><h1 style="margin:0;font-family:var(--font-display);font-size:36px">Мои оценки</h1></div>${rated.length?`<div class="movie-grid">${rated.map(movie=>`<div>${posterMarkup(movie).replace("</article>",`<div class="rating-panel-label" style="margin-top:8px">Моя оценка: ${movie._rating.score}/10</div></article>`)}</div>`).join("")}`:emptyMarkup("Оценок пока нет","Оцените фильмы на их страницах.")}</div>`;
-  } catch (error) { app.innerHTML = `<div class="container" style="padding:48px 0">${emptyMarkup("Не удалось загрузить оценки",error.message)}</div>`; }
+  } catch (error) {
+    if (!isCurrentRoute(routeVersion)) return;
+    app.innerHTML = `<div class="container" style="padding:48px 0">${emptyMarkup("Не удалось загрузить оценки",error.message)}</div>`;
+  }
 }
 
-async function profilePage() {
+async function profilePage(routeVersion) {
   if (!state.token) { location.hash = "/login"; return; }
   app.innerHTML = `<div class="container profile-layout"><aside class="profile-card"><div class="profile-avatar" id="profile-avatar">?</div><h1 id="profile-name">Загрузка...</h1><p id="profile-email"></p><button class="button button-danger" type="button" data-action="logout">Выйти из аккаунта</button></aside><section class="password-card"><h2>Смена пароля</h2><form class="password-form" id="password-form" novalidate><div class="field"><label for="current-password">Текущий пароль</label><input id="current-password" name="current_password" type="password" minlength="1" required><div class="field-error"></div></div><div class="field"><label for="new-password">Новый пароль</label><input id="new-password" name="new_password" type="password" minlength="8" maxlength="128" required><div class="field-error"></div></div><button class="button button-primary" type="submit">Изменить пароль</button></form></section></div>`;
   try {
     state.user = await api("/users/me");
+    if (!isCurrentRoute(routeVersion)) return;
     document.querySelector("#profile-name").textContent = state.user.username;
     document.querySelector("#profile-email").textContent = state.user.email;
     document.querySelector("#profile-avatar").textContent = state.user.username.charAt(0).toUpper?.() || state.user.username.charAt(0);
-  } catch (error) { toast(error.message, "error"); }
+  } catch (error) {
+    if (isCurrentRoute(routeVersion)) toast(error.message, "error");
+  }
 }
 
 
-async function adminPage(section = "dashboard") {
+async function adminPage(section = "dashboard", routeVersion = currentRouteVersion) {
   if (!state.token) { location.hash = "/login"; return; }
   try {
     state.user = state.user || await api("/users/me");
+    if (!isCurrentRoute(routeVersion)) return;
     if (state.user.role !== "admin") {
       app.innerHTML = `<div class="container admin-shell"><h1>Доступ запрещён</h1><p>Раздел доступен только администраторам.</p></div>`;
       return;
     }
   } catch (error) {
+    if (!isCurrentRoute(routeVersion)) return;
     app.innerHTML = `<div class="container admin-shell"><h1>Не удалось проверить права</h1><p>${escapeHtml(error.message)}</p></div>`;
     return;
   }
@@ -467,16 +507,17 @@ async function adminPage(section = "dashboard") {
     <nav class="admin-tabs">${tabs.map(([key,label])=>`<button type="button" class="${section===key?"active":""}" data-admin-tab="${key}">${label}</button>`).join("")}</nav>
     <div id="admin-content"><div class="admin-loading">Загрузка данных…</div></div>
   </section>`;
-  await loadAdminSection(section);
+  await loadAdminSection(section, routeVersion);
 }
 
-async function loadAdminSection(section) {
+async function loadAdminSection(section, routeVersion) {
   const host = document.querySelector("#admin-content");
   if (!host) return;
   host.innerHTML = `<div class="admin-loading">Загрузка данных…</div>`;
   try {
     if (section === "dashboard") {
       const d = await api("/admin/dashboard");
+      if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-stat-grid">${[
         ["Пользователи",d.users],["Администраторы",d.admins],["Активные",d.active_users],
         ["Заблокированы",d.blocked_users],["Фильмы",d.movies],["Жанры",d.genres],
@@ -487,26 +528,31 @@ async function loadAdminSection(section) {
     }
     if (section === "users") {
       const data = await api("/admin/users?page=1&size=100");
+      if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Поиск по имени или email"><select id="admin-role"><option value="">Все роли</option><option value="user">Пользователи</option><option value="admin">Администраторы</option></select><select id="admin-status"><option value="">Любой статус</option><option value="active">Активные</option><option value="blocked">Заблокированные</option></select></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Роль</th><th>Статус</th><th>Регистрация</th><th>Действия</th></tr></thead><tbody>${data.items.map(u=>`<tr data-admin-user="${u.id}" data-search="${escapeHtml((u.username||"")+" "+u.email).toLowerCase()}" data-role="${u.role}" data-status="${u.is_active?"active":"blocked"}"><td>${u.id}</td><td><b>${escapeHtml(u.username||"Без имени")}</b><small>${escapeHtml(u.email)}</small></td><td>${u.role}</td><td><span class="admin-status ${u.is_active?"is-active":"is-blocked"}">${u.is_active?"Активен":"Заблокирован"}</span></td><td>${new Date(u.created_at).toLocaleDateString("ru-RU")}</td><td class="admin-actions"><button data-user-edit="${u.id}">Изменить</button><button data-user-role="${u.id}" data-role="${u.role}">${u.role==="admin"?"Снять админа":"Сделать админом"}</button><button data-user-status="${u.id}" data-active="${u.is_active}">${u.is_active?"Заблокировать":"Разблокировать"}</button><button class="danger" data-user-delete="${u.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
     if (section === "movies") {
       const data = await api("/admin/movies?page=1&size=100");
+      if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Найти фильм"><button class="button button-primary" data-movie-create>Добавить фильм</button><button class="button button-secondary" data-rating-sync>Обновить оценки и постеры</button></div><p class="admin-hint">IMDb-оценки и постеры запрашиваются через OMDb API. Для переведённых названий укажите оригинальное название или IMDb ID в форме фильма. Ключ можно добавить при запуске установщика или вручную в корневой .env как OMDB_API_KEY.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Фильм</th><th>Год</th><th>Жанры</th><th>Оценка пользователей</th><th>Внешняя оценка</th><th>Постер</th><th>Действия</th></tr></thead><tbody>${data.items.map(m=>`<tr data-search="${escapeHtml(m.title.toLowerCase())}"><td><b>${escapeHtml(m.title)}</b><small>ID: ${m.id} · ${escapeHtml(m.director||"Режиссёр не указан")}</small></td><td>${m.release_year||"—"}</td><td>${escapeHtml(m.genres.map(g=>g.name).join(", ")||"—")}</td><td>${m.average_rating??"—"} (${m.ratings_count})</td><td>${formatExternalRating(m)}${m.external_rating_source?` <small>${escapeHtml(m.external_rating_source)}</small>`:""}</td><td>${posterSource(m.poster_url)?"Есть":"Нет"}</td><td class="admin-actions"><button data-movie-edit="${m.id}">Изменить</button><button data-movie-sync="${m.id}">Обновить оценку и постер</button><button class="danger" data-movie-delete="${m.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
     if (section === "genres") {
       const genres = await api("/admin/genres");
+      if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-toolbar"><button class="button button-primary" data-genre-create>Добавить жанр</button></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Название</th><th>Фильмов</th><th>Действия</th></tr></thead><tbody>${genres.map(g=>`<tr><td>${g.id}</td><td>${escapeHtml(g.name)}</td><td>${g.movies_count}</td><td class="admin-actions"><button data-genre-edit="${g.id}" data-name="${escapeHtml(g.name)}">Изменить</button><button class="danger" data-genre-delete="${g.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
     if (section === "ratings") {
       const data = await api("/admin/ratings?page=1&size=100");
+      if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Фильм</th><th>Оценка</th><th>Дата</th><th></th></tr></thead><tbody>${data.items.map(r=>`<tr><td>${r.id}</td><td>${escapeHtml(r.user.username||r.user.email)}</td><td>${escapeHtml(r.movie.title)}</td><td><b>${r.score}/10</b></td><td>${new Date(r.created_at).toLocaleString("ru-RU")}</td><td><button class="danger" data-rating-delete="${r.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
     if (section === "favorites") {
       const data = await api("/admin/favorites?page=1&size=100");
+      if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Пользователь</th><th>Фильм</th><th>Добавлено</th></tr></thead><tbody>${data.items.map(f=>`<tr><td>${f.id}</td><td>${escapeHtml(f.user.username||f.user.email)}</td><td>${escapeHtml(f.movie.title)}</td><td>${new Date(f.created_at).toLocaleString("ru-RU")}</td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
@@ -515,16 +561,19 @@ async function loadAdminSection(section) {
         api("/admin/analytics/roles"),api("/admin/analytics/movies-by-year"),
         api("/admin/analytics/movies-by-genre"),api("/admin/analytics/rating-distribution")
       ]);
+      if (!isCurrentRoute(routeVersion)) return;
       const panel=(title,rows,render)=>`<article class="admin-panel"><h2>${title}</h2>${adminRows(rows,render)}</article>`;
       host.innerHTML = `<div class="admin-panels">${panel("Пользователи по ролям",roles,x=>`<span>${escapeHtml(x.role)}</span><b>${x.count}</b>`)}${panel("Фильмы по годам",years,x=>`<span>${x.year}</span><b>${x.count}</b>`)}${panel("Фильмы по жанрам",genres,x=>`<span>${escapeHtml(x.genre)}</span><b>${x.count}</b>`)}${panel("Распределение оценок",distribution,x=>`<span>${x.score}/10</span><b>${x.count}</b>`)}</div>`;
       return;
     }
     if (section === "audit-logs") {
       const data = await api("/admin/audit-logs?page=1&size=100");
+      if (!isCurrentRoute(routeVersion)) return;
       host.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Дата</th><th>Администратор</th><th>Действие</th><th>Объект</th><th>ID</th><th>Детали</th></tr></thead><tbody>${data.items.map(l=>`<tr><td>${new Date(l.created_at).toLocaleString("ru-RU")}</td><td>${escapeHtml(l.admin?.username||"Удалён")}</td><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.entity_type)}</td><td>${l.entity_id??"—"}</td><td>${escapeHtml(l.details||"—")}</td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
   } catch (error) {
+    if (!isCurrentRoute(routeVersion)) return;
     host.innerHTML = `<div class="admin-error"><b>Не удалось загрузить раздел</b><p>${escapeHtml(error.message)}</p><button class="button button-secondary" data-admin-refresh>Повторить</button></div>`;
   }
 }
@@ -560,18 +609,21 @@ async function syncExternalRatings(action) {
 
 
 async function route() {
+  if (!appInitialized) return;
+  const routeVersion = ++currentRouteVersion;
+  clearTimeout(window.catalogTimer);
   const path = (location.hash.replace("#", "") || "/").split("?")[0];
   updateActiveNav();
   window.scrollTo({top:0,behavior:"instant"});
-  if (path === "/") return homePage();
-  if (path === "/catalog") return catalogPage();
+  if (path === "/") return homePage(routeVersion);
+  if (path === "/catalog") return catalogPage(routeVersion);
   if (path === "/login") return authPage("login");
   if (path === "/register") return authPage("register");
-  if (path === "/favorites") return favoritesPage();
-  if (path === "/ratings") return ratingsPage();
-  if (path === "/profile") return profilePage();
-  if (path === "/admin" || path.startsWith("/admin/")) return adminPage(path.split("/")[2] || "dashboard");
-  if (path.startsWith("/movies/")) return detailPage(path.split("/")[2]);
+  if (path === "/favorites") return favoritesPage(routeVersion);
+  if (path === "/ratings") return ratingsPage(routeVersion);
+  if (path === "/profile") return profilePage(routeVersion);
+  if (path === "/admin" || path.startsWith("/admin/")) return adminPage(path.split("/")[2] || "dashboard", routeVersion);
+  if (path.startsWith("/movies/")) return detailPage(path.split("/")[2], routeVersion);
   app.innerHTML = `<div class="container" style="padding:48px 0">${emptyMarkup("Страница не найдена")}</div>`;
 }
 
@@ -719,13 +771,13 @@ document.addEventListener("click", async event => {
 
 window.addEventListener("hashchange", route);
 
-function initApp() {
+async function initApp() {
   renderHeader();
-  route();
   if (state.token) {
-    loadSession();
-    loadPrivateLists();
+    await Promise.all([loadSession(), loadPrivateLists()]);
   }
+  appInitialized = true;
+  await route();
 }
 
 if (document.readyState === "loading") {

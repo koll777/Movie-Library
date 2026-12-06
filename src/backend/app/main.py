@@ -1,9 +1,12 @@
+import logging
+import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, selectinload
-import os
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import engine, get_db
 from app.models import User, Movie, Genre, Rating, Favorite, AdminAuditLog
@@ -33,6 +36,9 @@ from app.security import (
 from app.admin_router import router as admin_router
 
 
+logger = logging.getLogger(__name__)
+
+
 openapi_tags = [
     {"name": "Authentication", "description": "Регистрация и вход пользователей."},
     {"name": "Users", "description": "Профиль и настройки текущего пользователя."},
@@ -44,7 +50,13 @@ openapi_tags = [
     {"name": "Admin", "description": "Административное управление и аналитика."},
 ]
 
-app = FastAPI(title="Кинотека", openapi_tags=openapi_tags)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup_seed_catalog()
+    yield
+
+
+app = FastAPI(title="Кинотека", openapi_tags=openapi_tags, lifespan=lifespan)
 app.include_router(admin_router)
 
 
@@ -88,13 +100,12 @@ def serialize_movies_with_rating_stats(db: Session, movies: list[Movie]) -> list
     return results
 
 
-@app.on_event("startup")
 def startup_seed_catalog():
     try:
         from app.seed import seed_data
         seed_data()
-    except Exception as error:
-        print("Предзаполнение каталога пропущено:", error)
+    except Exception:
+        logger.exception("Не удалось выполнить предзаполнение каталога")
     try:
         admin_email = os.getenv("ADMIN_EMAIL")
         if admin_email:
@@ -109,8 +120,8 @@ def startup_seed_catalog():
                     db.commit()
             finally:
                 db.close()
-    except Exception as error:
-        print("Назначение администратора пропущено:", error)
+    except Exception:
+        logger.exception("Не удалось назначить администратора из ADMIN_EMAIL")
 
 app.add_middleware(
     CORSMiddleware,
@@ -395,8 +406,10 @@ def register_user(
     db: Session = Depends(get_db)
 ):
     existing_user = db.query(User).filter(
-        (User.email == user_data.email) |
-        (User.username == user_data.username)
+        or_(
+            func.lower(User.email) == user_data.email.lower(),
+            func.lower(User.username) == user_data.username.lower(),
+        )
     ).first()
 
     if existing_user:
@@ -425,7 +438,9 @@ def login_user(
     login_data: UserLogin,
     db: Session = Depends(get_db)
 ):
-    user = db.query(User).filter(User.email == login_data.email).first()
+    user = db.query(User).filter(
+        func.lower(User.email) == login_data.email.lower()
+    ).first()
 
     if user is None or not verify_password(
         login_data.password,
@@ -595,18 +610,15 @@ def get_favorites(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    favorites = db.query(Favorite).filter(
-        Favorite.user_id == current_user.id
-    ).all()
-
-    movies = [
+    movies = (
         db.query(Movie)
+        .join(Favorite, Favorite.movie_id == Movie.id)
         .options(selectinload(Movie.genres))
-        .filter(Movie.id == favorite.movie_id)
-        .first()
-        for favorite in favorites
-    ]
-    return serialize_movies_with_rating_stats(db, [movie for movie in movies if movie])
+        .filter(Favorite.user_id == current_user.id)
+        .order_by(Favorite.id)
+        .all()
+    )
+    return serialize_movies_with_rating_stats(db, movies)
 
 
 @app.post(

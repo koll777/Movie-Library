@@ -57,3 +57,13 @@ def test_installer_keeps_existing_optional_settings_on_blank_input(tmp_path, mon
     contents = env_file.read_text(encoding="utf-8")
     assert "ADMIN_EMAIL=admin@example.com\n" in contents
     assert "OMDB_API_KEY='existing-key'\n" in contents
+
+
+def test_postgres_password_update_uses_encoded_input_not_sql_interpolation():
+    password = "test; DROP DATABASE kinoteka; --"
+
+    statement = installer._postgres_password_update_sql(password)
+
+    assert password not in statement
+    assert password.encode("utf-8").hex() in statement
+    assert "\\gexec" in statement

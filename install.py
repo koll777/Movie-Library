@@ -307,6 +307,15 @@ def _read_postgres_password() -> str:
     return password
 
 
+def _postgres_password_update_sql(password: str) -> str:
+    encoded_password = password.encode("utf-8").hex()
+    return (
+        "SELECT format('ALTER ROLE postgres WITH PASSWORD %L', "
+        f"convert_from(decode('{encoded_password}', 'hex'), 'UTF8'))\n"
+        "\\gexec\n"
+    )
+
+
 def _wait_for_database(timeout_seconds: int = 120) -> None:
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
@@ -341,16 +350,19 @@ def _sync_postgres_password() -> None:
             "-T",
             "db",
             "psql",
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
             "-U",
             "postgres",
             "-d",
             "kinoteka",
-            "-c",
-            f"ALTER USER postgres WITH PASSWORD '{password}'",
         ),
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        input=_postgres_password_update_sql(password),
+        text=True,
         check=False,
     )
     if result.returncode != 0:

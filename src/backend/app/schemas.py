@@ -7,6 +7,19 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
 
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Имя пользователя не должно быть пустым")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> EmailStr:
+        return value.lower()
+
 
 class UserResponse(BaseModel):
     id: int
@@ -67,6 +80,14 @@ class MovieCreate(BaseModel):
     poster_url: str | None = Field(default=None, max_length=500)
     omdb_lookup: str | None = Field(default=None, max_length=255)
     genre_ids: list[PositiveInt] = Field(default_factory=list)
+
+    @field_validator("title")
+    @classmethod
+    def normalize_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Название фильма не должно быть пустым")
+        return value
 
     @field_validator("omdb_lookup")
     @classmethod

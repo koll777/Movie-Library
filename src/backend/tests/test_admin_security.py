@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from app.admin_schemas import RoleUpdate
-from app.schemas import UserCreate
+from app.admin_schemas import AdminUserUpdate, RoleUpdate
+from app.schemas import MovieCreate, UserCreate
 from app.security import require_admin
 
 
@@ -44,3 +44,28 @@ def test_role_schema_accepts_only_supported_roles():
     assert RoleUpdate(role="admin").role == "admin"
     with pytest.raises(ValueError):
         RoleUpdate(role="owner")
+
+
+def test_user_and_movie_names_are_trimmed_and_cannot_be_blank():
+    user = UserCreate(
+        username="  Movie Fan  ",
+        email="TEST@EXAMPLE.COM",
+        password="password123",
+    )
+    assert user.username == "Movie Fan"
+    assert user.email == "test@example.com"
+    assert MovieCreate(title="  The Matrix  ").title == "The Matrix"
+
+    with pytest.raises(ValueError):
+        UserCreate(username="   ", email="test@example.com", password="password123")
+    with pytest.raises(ValueError):
+        MovieCreate(title="   ")
+
+
+def test_admin_user_updates_normalize_names_and_email():
+    data = AdminUserUpdate(username="  Movie Fan  ", email="ADMIN@EXAMPLE.COM")
+    assert data.username == "Movie Fan"
+    assert data.email == "admin@example.com"
+
+    with pytest.raises(ValueError):
+        AdminUserUpdate(username="   ")

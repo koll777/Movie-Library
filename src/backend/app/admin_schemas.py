@@ -11,8 +11,16 @@ class AdminUserUpdate(BaseModel):
     @field_validator("email")
     @classmethod
     def validate_email(cls, value: EmailStr | None) -> EmailStr | None:
-        if value is not None and not value.strip():
-            raise ValueError("Email не может быть пустым")
+        return value.lower() if value is not None else None
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Имя пользователя не должно быть пустым")
         return value
 
 

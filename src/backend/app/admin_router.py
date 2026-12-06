@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.admin_schemas import AdminUserUpdate, RoleUpdate, StatusUpdate
 from app.database import get_db
@@ -203,11 +203,17 @@ def update_user(
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
     if data.username is not None:
-        if db.query(User).filter(User.username == data.username, User.id != user_id).first():
+        if db.query(User).filter(
+            func.lower(User.username) == data.username.lower(),
+            User.id != user_id,
+        ).first():
             raise HTTPException(status_code=409, detail="Имя пользователя уже занято")
         user.username = data.username
     if data.email is not None:
-        if db.query(User).filter(func.lower(User.email) == data.email.lower(), User.id != user_id).first():
+        if db.query(User).filter(
+            func.lower(User.email) == data.email.lower(),
+            User.id != user_id,
+        ).first():
             raise HTTPException(status_code=409, detail="Email уже занято")
         user.email = data.email
     add_audit(db, admin, "update", "user", user.id, {"changed": [k for k, v in data.model_dump(exclude_unset=True).items()]})
@@ -492,7 +498,12 @@ def list_ratings(
     db: Session = Depends(get_db),
     _admin: User = Depends(require_admin),
 ):
-    query = db.query(Rating).join(Rating.user).join(Rating.movie)
+    query = (
+        db.query(Rating)
+        .options(joinedload(Rating.user), joinedload(Rating.movie))
+        .join(Rating.user)
+        .join(Rating.movie)
+    )
     if score is not None:
         query = query.filter(Rating.score == score)
     if search:
@@ -556,7 +567,12 @@ def list_favorites(
     db: Session = Depends(get_db),
     _admin: User = Depends(require_admin),
 ):
-    query = db.query(Favorite).join(Favorite.user).join(Favorite.movie)
+    query = (
+        db.query(Favorite)
+        .options(joinedload(Favorite.user), joinedload(Favorite.movie))
+        .join(Favorite.user)
+        .join(Favorite.movie)
+    )
     if user_search:
         query = query.filter(or_(User.username.ilike(f"%{user_search}%"), User.email.ilike(f"%{user_search}%")))
     if movie_search:
