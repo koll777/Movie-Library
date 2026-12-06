@@ -62,22 +62,49 @@ function posterFallback(movie) {
   return `<div class="poster-fallback"><span>${escapeHtml(movie.title)}</span><small>${movie.release_year || ""}</small></div>`;
 }
 
+function posterSource(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value, window.location.href);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function formatExternalRating(movie) {
+  const score = Number(movie.external_rating);
+  if (movie.external_rating == null || !Number.isFinite(score)) return "—";
+  return movie.external_rating_source === "Rotten Tomatoes"
+    ? `${Math.round(score)}%`
+    : `${score.toFixed(1)}/10`;
+}
+
 function posterMarkup(movie, interactive = true) {
   const isFavorite = state.favorites.has(movie.id);
-  const image = movie.poster_url && !movie.poster_url.includes("example.com")
-    ? `<img class="poster-image" src="${escapeHtml(movie.poster_url)}" alt="${escapeHtml(movie.title)}" loading="lazy" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="poster-fallback" hidden><span>${escapeHtml(movie.title)}</span><small>${movie.release_year || ""}</small></span>`
+  const posterUrl = posterSource(movie.poster_url);
+  const image = posterUrl
+    ? `<img class="poster-image" src="${escapeHtml(posterUrl)}" alt="Постер фильма «${escapeHtml(movie.title)}»" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="poster-fallback" hidden><span>${escapeHtml(movie.title)}</span><small>${movie.release_year || ""}</small></span>`
     : posterFallback(movie);
+  const externalRating = Number.isFinite(Number(movie.external_rating)) && movie.external_rating != null
+    ? `<div class="external-rating">★ ${formatExternalRating(movie)} <span>${escapeHtml(movie.external_rating_source || "Внешняя оценка")}</span></div>`
+    : "";
+  const userRating = Number.isFinite(Number(movie.average_rating)) && movie.average_rating != null
+    ? `<div class="external-rating">★ ${Number(movie.average_rating).toFixed(1)}/10 <span>оценка пользователей${movie.ratings_count ? ` · ${movie.ratings_count}` : ""}</span></div>`
+    : "";
   return `<article class="movie-card">
-    <div class="poster" ${interactive ? `data-open-movie="${movie.id}" role="button" tabindex="0"` : ""}>
-      ${image}
-      ${interactive ? `<button class="favorite-fab ${isFavorite ? "active" : ""}" type="button" data-favorite="${movie.id}" aria-label="${isFavorite ? "Убрать из избранного" : "Добавить в избранное"}" aria-pressed="${isFavorite}">
+    <div class="poster-wrap">
+      <div class="poster" ${interactive ? `data-open-movie="${movie.id}" role="button" tabindex="0" aria-label="Открыть фильм «${escapeHtml(movie.title)}»"` : ""}>
+        ${image}
+      </div>
+      ${interactive ? `<button class="favorite-fab ${isFavorite ? "active" : ""}" type="button" data-favorite="${movie.id}" aria-label="${isFavorite ? "Убрать из избранного" : "Добавить в избранное"}: ${escapeHtml(movie.title)}" aria-pressed="${isFavorite}">
         <svg viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 00-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 00-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 000-7.8z"/></svg>
       </button>` : ""}
     </div>
     <div class="movie-meta">
       <h3>${escapeHtml(movie.title)}</h3>
       <div class="movie-meta-row"><span>${escapeHtml(movie.genres?.map(g => g.name).join(" · ") || "Жанр не указан")}</span><span>${movie.release_year || "—"}</span></div>
-      ${movie.external_rating != null ? `<div class="external-rating">★ ${Number(movie.external_rating).toFixed(1)}/10 <span>${escapeHtml(movie.external_rating_source || "Внешняя оценка")}</span></div>` : ""}
+      ${externalRating}${userRating}
     </div>
   </article>`;
 }
@@ -240,7 +267,8 @@ async function detailPage(id) {
       <div class="detail-meta"><span>${movie.release_year || "Год не указан"}</span><span>${escapeHtml(movie.director || "Режиссёр не указан")}</span></div>
       <p class="detail-description">${escapeHtml(movie.description || "Описание к этому фильму пока не добавлено.")}</p>
       <div class="genre-tags">${movie.genres.map(g=>`<span>${escapeHtml(g.name)}</span>`).join("")}</div>
-      ${movie.external_rating != null ? `<p class="external-rating detail-external-rating">★ ${Number(movie.external_rating).toFixed(1)}/10 <span>${escapeHtml(movie.external_rating_source || "Внешняя оценка")}${movie.external_rating_votes ? ` · ${escapeHtml(movie.external_rating_votes)} голосов` : ""}</span>${movie.external_rating_url ? ` · <a href="${escapeHtml(movie.external_rating_url)}" target="_blank" rel="noopener noreferrer">Источник</a>` : ""}</p>` : ""}
+      ${movie.average_rating != null ? `<p class="external-rating detail-external-rating">★ ${Number(movie.average_rating).toFixed(1)}/10 <span>оценка пользователей · ${movie.ratings_count || 0}</span></p>` : ""}
+      ${movie.external_rating != null ? `<p class="external-rating detail-external-rating">★ ${formatExternalRating(movie)} <span>${escapeHtml(movie.external_rating_source || "Внешняя оценка")}${movie.external_rating_votes ? ` · ${escapeHtml(movie.external_rating_votes)} голосов` : ""}</span>${movie.external_rating_url ? ` · <a href="${escapeHtml(movie.external_rating_url)}" target="_blank" rel="noopener noreferrer">Источник</a>` : ""}</p>` : ""}
       <div class="detail-actions"><button class="button ${state.favorites.has(movie.id)?"button-primary":"button-secondary"}" type="button" data-detail-favorite="${movie.id}">${state.favorites.has(movie.id)?"В избранном":"В избранное"}</button></div>
       ${state.token ? `<div class="rating-panel"><div class="rating-panel-label">${existing ? `Ваша оценка: ${existing.score}/10` : "Оцените фильм"}</div><div class="rating-control" id="rating-control">${Array.from({length:10},(_,i)=>`<button type="button" class="${existing?.score===i+1?"active":""}" data-score="${i+1}" aria-label="Оценка ${i+1}">${i+1}</button>`).join("")}</div>${existing?`<button class="button button-danger" type="button" id="delete-rating" data-rating-id="${existing.id}" style="margin-top:10px">Удалить оценку</button>`:""}</div>` : `<p class="detail-description"><a class="button button-secondary" href="#/login">Войдите, чтобы оценить</a></p>`}
       </div></div></section>`;
@@ -342,7 +370,7 @@ async function loadAdminSection(section) {
     }
     if (section === "movies") {
       const data = await api("/admin/movies?page=1&size=100");
-      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Найти фильм"><button class="button button-primary" data-movie-create>Добавить фильм</button><button class="button button-secondary" data-rating-sync>Обновить внешние оценки</button></div><p class="admin-hint">Внешняя оценка загружается из OMDb (IMDb, при наличии — Rotten Tomatoes). Для запроса нужен OMDB_API_KEY.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Фильм</th><th>Год</th><th>Жанры</th><th>Оценка пользователей</th><th>Внешняя оценка</th><th>Действия</th></tr></thead><tbody>${data.items.map(m=>`<tr data-search="${escapeHtml(m.title.toLowerCase())}"><td><b>${escapeHtml(m.title)}</b><small>ID: ${m.id} · ${escapeHtml(m.director||"Режиссёр не указан")}</small></td><td>${m.release_year||"—"}</td><td>${escapeHtml(m.genres.map(g=>g.name).join(", ")||"—")}</td><td>${m.average_rating??"—"} (${m.ratings_count})</td><td>${m.external_rating??"—"}${m.external_rating_source?` <small>${escapeHtml(m.external_rating_source)}</small>`:""}</td><td class="admin-actions"><button data-movie-edit="${m.id}">Изменить</button><button data-movie-sync="${m.id}">Обновить оценку</button><button class="danger" data-movie-delete="${m.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Найти фильм"><button class="button button-primary" data-movie-create>Добавить фильм</button><button class="button button-secondary" data-rating-sync>Обновить оценки и постеры</button></div><p class="admin-hint">IMDb-оценки и постеры запрашиваются через OMDb API. Ключ можно добавить при запуске установщика или вручную в корневой .env как OMDB_API_KEY.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Фильм</th><th>Год</th><th>Жанры</th><th>Оценка пользователей</th><th>Внешняя оценка</th><th>Постер</th><th>Действия</th></tr></thead><tbody>${data.items.map(m=>`<tr data-search="${escapeHtml(m.title.toLowerCase())}"><td><b>${escapeHtml(m.title)}</b><small>ID: ${m.id} · ${escapeHtml(m.director||"Режиссёр не указан")}</small></td><td>${m.release_year||"—"}</td><td>${escapeHtml(m.genres.map(g=>g.name).join(", ")||"—")}</td><td>${m.average_rating??"—"} (${m.ratings_count})</td><td>${formatExternalRating(m)}${m.external_rating_source?` <small>${escapeHtml(m.external_rating_source)}</small>`:""}</td><td>${posterSource(m.poster_url)?"Есть":"Нет"}</td><td class="admin-actions"><button data-movie-edit="${m.id}">Изменить</button><button data-movie-sync="${m.id}">Обновить оценку и постер</button><button class="danger" data-movie-delete="${m.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
     if (section === "genres") {
@@ -386,6 +414,26 @@ function adminRows(rows, render) {
 async function adminAction(action, successMessage, section) {
   try { await action(); toast(successMessage); await adminPage(section); }
   catch (error) { toast(error.message,"error"); }
+}
+
+async function syncExternalRatings(action) {
+  try {
+    const result = await api(action, { method: "POST" });
+    if (action === "/admin/ratings/sync") {
+      const failures = result.errors || [];
+      const summary = `Проверено: ${result.checked}, обновлено: ${result.updated}, не найдено: ${result.not_found}`;
+      await adminPage("movies");
+      toast(summary, failures.length ? "error" : "success");
+      if (failures.length) toast(failures[0].error || "Не удалось обновить некоторые фильмы", "error");
+      return;
+    }
+    await adminPage("movies");
+    toast(result.external_rating != null
+      ? `Оценка ${formatExternalRating(result)} и постер обновлены`
+      : "Данные фильма обновлены");
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 
@@ -476,11 +524,11 @@ document.addEventListener("click", async event => {
     if(confirm("Удалить оценку пользователя?")) return adminAction(()=>api(`/admin/ratings/${id}`,{method:"DELETE"}),"Оценка удалена","ratings");
   }
   if (event.target.closest("[data-rating-sync]")) {
-    return adminAction(()=>api("/admin/ratings/sync",{method:"POST"}),"Синхронизация внешних оценок завершена","movies");
+    return syncExternalRatings("/admin/ratings/sync");
   }
   if (event.target.closest("[data-movie-sync]")) {
     const id=event.target.closest("[data-movie-sync]").dataset.movieSync;
-    return adminAction(()=>api(`/admin/movies/${id}/sync-rating`,{method:"POST"}),"Внешняя оценка обновлена","movies");
+    return syncExternalRatings(`/admin/movies/${id}/sync-rating`);
   }
   const favoriteButton = event.target.closest("[data-favorite]");
   if (favoriteButton) { event.stopPropagation(); await toggleFavorite(Number(favoriteButton.dataset.favorite)); return; }

@@ -91,6 +91,8 @@ class MovieResponse(BaseModel):
     external_rating_url: str | None = None
     external_rating_votes: str | None = None
     external_rating_updated_at: datetime | None = None
+    average_rating: float | None = None
+    ratings_count: int = 0
     genres: list[GenreResponse] = []
 
     model_config = {"from_attributes": True}

@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 import os
@@ -62,6 +62,32 @@ def add_admin_audit(
         entity_id=entity_id,
     ))
 
+
+def serialize_movies_with_rating_stats(db: Session, movies: list[Movie]) -> list[dict]:
+    if not movies:
+        return []
+    movie_ids = [movie.id for movie in movies]
+    stats = {
+        movie_id: (float(average), count)
+        for movie_id, average, count in db.query(
+            Rating.movie_id,
+            func.avg(Rating.score),
+            func.count(Rating.id),
+        )
+        .filter(Rating.movie_id.in_(movie_ids))
+        .group_by(Rating.movie_id)
+        .all()
+    }
+    results = []
+    for movie in movies:
+        data = MovieResponse.model_validate(movie).model_dump()
+        average, count = stats.get(movie.id, (None, 0))
+        data["average_rating"] = round(average, 1) if average is not None else None
+        data["ratings_count"] = count
+        results.append(data)
+    return results
+
+
 @app.on_event("startup")
 def startup_seed_catalog():
     try:
@@ -75,7 +101,9 @@ def startup_seed_catalog():
             from app.database import SessionLocal
             db = SessionLocal()
             try:
-                user = db.query(User).filter(User.email == admin_email).first()
+                user = db.query(User).filter(
+                    func.lower(User.email) == admin_email.strip().lower()
+                ).first()
                 if user and user.role != "admin":
                     user.role = "admin"
                     db.commit()
@@ -124,7 +152,7 @@ def get_movies(
 
     movies = query.order_by(Movie.id).offset(offset).limit(limit).all()
 
-    return movies
+    return serialize_movies_with_rating_stats(db, movies)
 
 
 @app.get("/movies/{movie_id}", response_model=MovieResponse, tags=["Movies"])
@@ -139,7 +167,7 @@ def get_movie(movie_id: int, db: Session = Depends(get_db)):
             detail="Фильм не найден"
         )
 
-    return movie
+    return serialize_movies_with_rating_stats(db, [movie])[0]
 
 
 @app.post(
@@ -568,13 +596,14 @@ def get_favorites(
         Favorite.user_id == current_user.id
     ).all()
 
-    return [
+    movies = [
         db.query(Movie)
         .options(selectinload(Movie.genres))
         .filter(Movie.id == favorite.movie_id)
         .first()
         for favorite in favorites
     ]
+    return serialize_movies_with_rating_stats(db, [movie for movie in movies if movie])
 
 
 @app.post(
@@ -617,11 +646,12 @@ def add_favorite(
     db.add(new_favorite)
     db.commit()
 
-    return db.query(Movie).options(
+    movie = db.query(Movie).options(
         selectinload(Movie.genres)
     ).filter(
         Movie.id == favorite_data.movie_id
     ).first()
+    return serialize_movies_with_rating_stats(db, [movie])[0]
 
 
 @app.delete(

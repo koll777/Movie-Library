@@ -1,6 +1,8 @@
 import json
 from unittest.mock import patch
-from app.rating_parser import fetch_external_rating
+import pytest
+
+from app.rating_parser import fetch_external_rating, RatingProviderError
 
 
 class FakeResponse:
@@ -18,12 +20,25 @@ class FakeResponse:
 def test_fetches_imdb_rating_for_exact_title(monkeypatch):
     monkeypatch.setenv("OMDB_API_KEY", "test-key")
     payload = {"Response":"True","Title":"The Matrix","imdbRating":"8.7",
-               "imdbVotes":"2,100,000","imdbID":"tt0133093","Ratings":[]}
+               "imdbVotes":"2,100,000","imdbID":"tt0133093","Year":"1999",
+               "Poster":"https://example.test/matrix.jpg","Ratings":[]}
     with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
         result = fetch_external_rating("The Matrix", 1999)
     assert result["rating"] == 8.7
     assert result["source"] == "IMDb"
     assert result["votes"] == "2,100,000"
+    assert result["poster_url"] == "https://example.test/matrix.jpg"
+
+
+def test_resolves_seeded_russian_title_to_its_original_title(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"True","Title":"The Matrix","Year":"1999",
+               "imdbRating":"8.7","imdbID":"tt0133093","Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)) as open_url:
+        result = fetch_external_rating("Матрица", 1999)
+    assert result["rating"] == 8.7
+    requested_url = open_url.call_args.args[0].full_url
+    assert "t=The+Matrix" in requested_url
 
 
 def test_rejects_wrong_title(monkeypatch):
@@ -39,5 +54,42 @@ def test_rotten_tomatoes_fallback(monkeypatch):
                "Ratings":[{"Source":"Rotten Tomatoes","Value":"84%"}]}
     with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
         result = fetch_external_rating("Some Film")
-    assert result["rating"] == 8.4
+    assert result["rating"] == 84
     assert result["source"] == "Rotten Tomatoes"
+    assert result["poster_url"] is None
+
+
+def test_rejects_same_title_from_a_different_year(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"True","Title":"The Thing","Year":"1982",
+               "imdbRating":"8.2","Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
+        assert fetch_external_rating("The Thing", 2011) is None
+
+
+def test_rejects_unsafe_poster_urls(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"True","Title":"Some Film","Year":"2020",
+               "imdbRating":"7.1","Poster":"javascript:alert(1)","Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
+        result = fetch_external_rating("Some Film", 2020)
+    assert result["poster_url"] is None
+
+
+def test_returns_poster_even_when_provider_has_no_rating(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"True","Title":"Some Film","Year":"2020",
+               "imdbRating":"N/A","Poster":"https://example.test/poster.jpg",
+               "Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
+        result = fetch_external_rating("Some Film", 2020)
+    assert result["rating"] is None
+    assert result["poster_url"] == "https://example.test/poster.jpg"
+
+
+def test_reports_invalid_omdb_key(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"False","Error":"Invalid API key!"}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)):
+        with pytest.raises(RatingProviderError, match="OMDb отклонил API-ключ"):
+            fetch_external_rating("Some Film")

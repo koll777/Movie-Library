@@ -57,7 +57,7 @@ def seed_data():
                 "description": "История дружбы аристократа и его помощника.",
                 "release_year": 2011,
                 "director": "Оливье Накаш и Эрик Толедано",
-                "poster_url": "https://image.tmdb.org/t/p/w500/1QUvT7Hq6f3lD3l0p5i8v9mP7zA.jpg",
+                "poster_url": "https://image.tmdb.org/t/p/w500/w7WxNbb0mcWpwDMd3pJA7LQRfnt.jpg",
                 "genres": ["Комедия", "Драма"]
             },
             {
@@ -73,7 +73,7 @@ def seed_data():
                 "description": "Группа детей сталкивается с древним злом.",
                 "release_year": 2017,
                 "director": "Андрес Мускетти",
-                "poster_url": "https://image.tmdb.org/t/p/w500/9NX9LFuQUtH9pR1zRJuXQq4iQv.jpg",
+                "poster_url": "https://image.tmdb.org/t/p/w500/9E2y5Q7WlCVNEhP5GiVTjhEhx1o.jpg",
                 "genres": ["Ужасы", "Триллер"]
             },
             {
@@ -129,7 +129,7 @@ def seed_data():
                 "description": "Простодушный Форрест проходит через ключевые события американской истории.",
                 "release_year": 1994,
                 "director": "Роберт Земекис",
-                "poster_url": "https://image.tmdb.org/t/p/w500/saHP97rTPS5eLmrLQEcANmJRSll.jpg",
+                "poster_url": "https://image.tmdb.org/t/p/w500/Cw4hIUIAmSYfK9QfaUW5igp9La.jpg",
                 "genres": ["Драма", "Комедия"]
             },
             {

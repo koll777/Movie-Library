@@ -12,6 +12,7 @@ import urllib.request
 import json
 import unicodedata
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 
 class RatingProviderError(Exception):
@@ -24,13 +25,46 @@ def _normalise_title(value: str) -> str:
     return re.sub(r"[^a-z0-9а-я]+", "", without_marks)
 
 
+_OMDB_TITLE_ALIASES = {
+    "матрица": ("The Matrix", 1999),
+    "матрица1": ("The Matrix", 1999),
+    "начало": ("Inception", 2010),
+    "11": ("The Intouchables", 2011),
+    "интерстеллар": ("Interstellar", 2014),
+    "оно": ("It", 2017),
+    "темныйрыцарь": ("The Dark Knight", 2008),
+    "паразиты": ("Parasite", 2019),
+    "дюна": ("Dune", 2021),
+    "джокер": ("Joker", 2019),
+    "побегизшоушенка": ("The Shawshank Redemption", 1994),
+    "крестныйотец": ("The Godfather", 1972),
+    "форрестгамп": ("Forrest Gump", 1994),
+    "властелинколецбратствокольца": ("The Lord of the Rings: The Fellowship of the Ring", 2001),
+    "гладиатор": ("Gladiator", 2000),
+    "зеленаямиля": ("The Green Mile", 1999),
+}
+
+
+def _poster_url(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip() or value == "N/A":
+        return None
+    parsed = urlsplit(value.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return value.strip()
+
+
 def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
     api_key = os.getenv("OMDB_API_KEY", "").strip()
     if not api_key:
         raise RatingProviderError("Не задан OMDB_API_KEY")
-    params = {"apikey": api_key, "t": title, "type": "movie", "plot": "short"}
-    if year:
-        params["y"] = str(year)
+    search_title, search_year = _OMDB_TITLE_ALIASES.get(
+        _normalise_title(title),
+        (title, year),
+    )
+    params = {"apikey": api_key, "t": search_title, "type": "movie", "plot": "short"}
+    if search_year:
+        params["y"] = str(search_year)
     url = "https://www.omdbapi.com/?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(
         url,
@@ -41,16 +75,29 @@ def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
             if response.status != 200:
                 raise RatingProviderError(f"OMDb вернул HTTP {response.status}")
             payload = json.loads(response.read(1_000_000).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            raise RatingProviderError("OMDb отклонил API-ключ") from exc
+        raise RatingProviderError("Не удалось получить данные от OMDb") from exc
     except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RatingProviderError("Не удалось получить данные от OMDb") from exc
 
-    if not isinstance(payload, dict) or payload.get("Response") != "True":
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("Response") != "True":
+        error = str(payload.get("Error", "")).casefold()
+        if "api key" in error or "apikey" in error or "key" in error:
+            raise RatingProviderError("OMDb отклонил API-ключ")
         return None
     returned_title = str(payload.get("Title", ""))
-    if _normalise_title(returned_title) != _normalise_title(title):
+    if _normalise_title(returned_title) != _normalise_title(search_title):
         # Do not silently attach a rating for a different film with a similar name.
         return None
+    returned_year = re.match(r"\d{4}", str(payload.get("Year", "")))
+    if search_year and returned_year and int(returned_year.group()) != search_year:
+        return None
 
+    poster_url = _poster_url(payload.get("Poster"))
     ratings = payload.get("Ratings") or []
     imdb = payload.get("imdbRating")
     if imdb and imdb != "N/A":
@@ -60,9 +107,10 @@ def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
                 return {
                     "rating": round(score, 1),
                     "source": "IMDb",
-                    "url": f"https://www.imdb.com/title/{payload.get('imdbID', '')}/" if payload.get("imdbID") else "https://www.imdb.com/",
+                    "url": f"https://www.imdb.com/title/{payload['imdbID']}/" if re.fullmatch(r"tt\d+", str(payload.get("imdbID", ""))) else "https://www.imdb.com/",
                     "votes": payload.get("imdbVotes") if payload.get("imdbVotes") != "N/A" else None,
                     "updated_at": datetime.now(timezone.utc),
+                    "poster_url": poster_url,
                 }
         except (TypeError, ValueError):
             pass
@@ -70,14 +118,23 @@ def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
     for item in ratings if isinstance(ratings, list) else []:
         if not isinstance(item, dict) or item.get("Source") != "Rotten Tomatoes":
             continue
-        if item.get("Source") == "Rotten Tomatoes":
-            match = re.search(r"(\d+)%", str(item.get("Value", "")))
-            if match:
-                return {
-                    "rating": round(int(match.group(1)) / 10, 1),
-                    "source": "Rotten Tomatoes",
-                    "url": "https://www.rottentomatoes.com/",
-                    "votes": None,
-                    "updated_at": datetime.now(timezone.utc),
-                }
+        match = re.search(r"(\d+)%", str(item.get("Value", "")))
+        if match:
+            return {
+                "rating": int(match.group(1)),
+                "source": "Rotten Tomatoes",
+                "url": "https://www.rottentomatoes.com/",
+                "votes": None,
+                "updated_at": datetime.now(timezone.utc),
+                "poster_url": poster_url,
+            }
+    if poster_url:
+        return {
+            "rating": None,
+            "source": None,
+            "url": None,
+            "votes": None,
+            "updated_at": datetime.now(timezone.utc),
+            "poster_url": poster_url,
+        }
     return None

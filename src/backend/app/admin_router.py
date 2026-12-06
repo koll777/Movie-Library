@@ -695,11 +695,14 @@ def sync_external_ratings(
             if external is None:
                 results["not_found"] += 1
                 continue
-            movie.external_rating = external["rating"]
-            movie.external_rating_source = external["source"]
-            movie.external_rating_url = external["url"]
-            movie.external_rating_votes = external.get("votes")
+            if external.get("rating") is not None:
+                movie.external_rating = external["rating"]
+                movie.external_rating_source = external["source"]
+                movie.external_rating_url = external["url"]
+                movie.external_rating_votes = external.get("votes")
             movie.external_rating_updated_at = external["updated_at"]
+            if external.get("poster_url"):
+                movie.poster_url = external["poster_url"]
             results["updated"] += 1
         except RatingProviderError as exc:
             results["errors"].append({"movie_id": movie.id, "title": movie.title, "error": str(exc)})
@@ -728,11 +731,14 @@ def sync_one_external_rating(
         raise HTTPException(status_code=503, detail=str(exc))
     if external is None:
         raise HTTPException(status_code=404, detail="Совпадение в источнике не найдено; прежняя оценка сохранена")
-    movie.external_rating = external["rating"]
-    movie.external_rating_source = external["source"]
-    movie.external_rating_url = external["url"]
-    movie.external_rating_votes = external.get("votes")
+    if external.get("rating") is not None:
+        movie.external_rating = external["rating"]
+        movie.external_rating_source = external["source"]
+        movie.external_rating_url = external["url"]
+        movie.external_rating_votes = external.get("votes")
     movie.external_rating_updated_at = external["updated_at"]
+    if external.get("poster_url"):
+        movie.poster_url = external["poster_url"]
     add_audit(db, admin, "sync_external_rating", "movie", movie.id, {"source": external["source"], "rating": external["rating"]})
     commit_or_rollback(db)
     return serialize_movie(db, movie)
