@@ -70,11 +70,20 @@ function showAdminInputDialog({ title, fields, submitLabel = "Сохранить
       </header>
       <div class="site-dialog-fields">${fields.map(field => {
         const id = `site-dialog-${field.name}`;
-        const control = field.multiline
-          ? `<textarea id="${id}" name="${escapeHtml(field.name)}" rows="${field.rows || 4}" ${field.required ? "required" : ""}>${escapeHtml(field.value || "")}</textarea>`
-          : `<input id="${id}" name="${escapeHtml(field.name)}" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(field.value || "")}" placeholder="${escapeHtml(field.placeholder || "")}" ${field.required ? "required" : ""} ${field.min ? `min="${field.min}"` : ""} ${field.max ? `max="${field.max}"` : ""}>`;
+        const label = `<label ${field.options ? `id="${id}-label"` : `for="${id}"`}>${escapeHtml(field.label)}</label>`;
+        const control = field.options
+          ? field.options.length
+            ? `<div class="site-dialog-options" role="group" aria-labelledby="${id}-label">${field.options.map(option => `
+                <label class="site-dialog-option">
+                  <input type="checkbox" name="${escapeHtml(field.name)}" value="${escapeHtml(option.value)}" ${field.selectedValues?.includes(String(option.value)) ? "checked" : ""}>
+                  <span>${escapeHtml(option.label)}</span>
+                </label>`).join("")}</div>`
+            : `<p class="site-dialog-empty">Сначала добавьте жанры в разделе «Жанры».</p>`
+          : field.multiline
+            ? `<textarea id="${id}" name="${escapeHtml(field.name)}" rows="${field.rows || 4}" ${field.required ? "required" : ""}>${escapeHtml(field.value || "")}</textarea>`
+            : `<input id="${id}" name="${escapeHtml(field.name)}" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(field.value || "")}" placeholder="${escapeHtml(field.placeholder || "")}" ${field.required ? "required" : ""} ${field.min ? `min="${field.min}"` : ""} ${field.max ? `max="${field.max}"` : ""}>`;
         return `<div class="site-dialog-field" data-dialog-field="${escapeHtml(field.name)}">
-          <label for="${id}">${escapeHtml(field.label)}</label>
+          ${label}
           ${control}
           <span class="site-dialog-error" aria-live="polite"></span>
         </div>`;
@@ -115,9 +124,14 @@ function showAdminInputDialog({ title, fields, submitLabel = "Сохранить
       if (event.target === dialog) dialog.close("cancel");
     });
     dialog.addEventListener("close", () => {
-      const values = dialog.returnValue === "save"
-        ? Object.fromEntries(new FormData(form).entries())
-        : null;
+      let values = null;
+      if (dialog.returnValue === "save") {
+        const formData = new FormData(form);
+        values = Object.fromEntries(formData.entries());
+        for (const field of fields) {
+          if (field.options) values[field.name] = formData.getAll(field.name);
+        }
+      }
       document.body.classList.remove("modal-open");
       dialog.remove();
       resolve(values);
@@ -130,14 +144,19 @@ function showAdminInputDialog({ title, fields, submitLabel = "Сохранить
   });
 }
 
-function movieDialogFields(movie = {}) {
+function movieDialogFields(movie = {}, genres = []) {
   return [
     { name: "title", label: "Название фильма", value: movie.title, required: true },
     { name: "release_year", label: "Год выпуска", type: "number", value: movie.release_year || "", min: 1888, max: 2100, placeholder: "Например, 2024" },
     { name: "director", label: "Режиссёр", value: movie.director },
     { name: "description", label: "Описание", value: movie.description, multiline: true },
     { name: "poster_url", label: "URL постера", value: movie.poster_url, placeholder: "https://..." },
-    { name: "genre_ids", label: "ID жанров через запятую", value: movie.genres?.map(genre => genre.id).join(", "), placeholder: "Например, 1, 3" },
+    {
+      name: "genre_ids",
+      label: "Жанры",
+      options: genres.map(genre => ({ value: genre.id, label: genre.name })),
+      selectedValues: movie.genres?.map(genre => String(genre.id)) || [],
+    },
   ];
 }
 
@@ -146,9 +165,8 @@ function moviePayload(values) {
   const director = String(values.director || "").trim();
   const description = String(values.description || "").trim();
   const poster = String(values.poster_url || "").trim();
-  const genreIds = String(values.genre_ids || "")
-    .split(",")
-    .map(value => Number(value.trim()))
+  const genreIds = (Array.isArray(values.genre_ids) ? values.genre_ids : [])
+    .map(value => Number(value))
     .filter(value => Number.isInteger(value) && value > 0);
   return {
     title: String(values.title).trim(),
@@ -587,21 +605,27 @@ document.addEventListener("click", async event => {
     if(confirm("Удалить пользователя?")) return adminAction(()=>api(`/admin/users/${id}`,{method:"DELETE"}),"Пользователь удалён","users");
   }
   if (event.target.closest("[data-movie-create]")) {
-    const values = await showAdminInputDialog({
-      title: "Добавить фильм",
-      fields: movieDialogFields(),
-      submitLabel: "Добавить фильм",
-    });
-    if (!values) return;
-    return adminAction(()=>api("/admin/movies",{method:"POST",body:JSON.stringify(moviePayload(values))}),"Фильм добавлен","movies");
+    try {
+      const genres = await api("/admin/genres");
+      const values = await showAdminInputDialog({
+        title: "Добавить фильм",
+        fields: movieDialogFields({}, genres),
+        submitLabel: "Добавить фильм",
+      });
+      if (!values) return;
+      return await adminAction(()=>api("/admin/movies",{method:"POST",body:JSON.stringify(moviePayload(values))}),"Фильм добавлен","movies");
+    } catch (error) { toast(error.message,"error"); }
   }
   if (event.target.closest("[data-movie-edit]")) {
     const id=event.target.closest("[data-movie-edit]").dataset.movieEdit;
     try {
-      const movie=await api(`/admin/movies/${id}`);
+      const [movie, genres] = await Promise.all([
+        api(`/admin/movies/${id}`),
+        api("/admin/genres"),
+      ]);
       const values = await showAdminInputDialog({
         title: "Изменить фильм",
-        fields: movieDialogFields(movie),
+        fields: movieDialogFields(movie, genres),
       });
       if (!values) return;
       return adminAction(()=>api(`/admin/movies/${id}`,{method:"PUT",body:JSON.stringify(moviePayload(values))}),"Фильм обновлён","movies");
