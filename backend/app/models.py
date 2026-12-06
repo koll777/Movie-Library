@@ -8,8 +8,11 @@ from sqlalchemy import (
     CheckConstraint,
     UniqueConstraint,
     Table,
+    Boolean,
+    DateTime,
 )
 from sqlalchemy.orm import relationship
+from datetime import datetime, timezone
 
 from app.database import Base
 
@@ -36,11 +39,22 @@ movie_genres = Table(
 # Пользователи
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'admin')", name="check_user_role"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(50))
     email = Column(String(100), unique=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
+    role = Column(String(20), nullable=False, default="user", server_default="user")
+    is_active = Column(Boolean, nullable=False, default=True, server_default="true")
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default="now()",
+    )
 
     ratings = relationship("Rating", back_populates="user")
     favorites = relationship("Favorite", back_populates="user")
@@ -94,6 +108,12 @@ class Rating(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     movie_id = Column(Integer, ForeignKey("movies.id"), nullable=False)
     score = Column(Integer, nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default="now()",
+    )
 
     user = relationship("User", back_populates="ratings")
     movie = relationship("Movie", back_populates="ratings")
@@ -110,6 +130,32 @@ class Favorite(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     movie_id = Column(Integer, ForeignKey("movies.id"), nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default="now()",
+    )
 
     user = relationship("User", back_populates="favorites")
     movie = relationship("Movie", back_populates="favorites")
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    action = Column(String(50), nullable=False, index=True)
+    entity_type = Column(String(50), nullable=False, index=True)
+    entity_id = Column(Integer, nullable=True)
+    details = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default="now()",
+        index=True,
+    )
+
+    admin = relationship("User")

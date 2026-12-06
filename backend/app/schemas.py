@@ -1,4 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field, PositiveInt, field_validator
+from datetime import datetime
 
 
 class UserCreate(BaseModel):
@@ -11,6 +12,9 @@ class UserResponse(BaseModel):
     id: int
     username: str
     email: str
+    role: str = "user"
+    is_active: bool = True
+    created_at: datetime | None = None
 
     model_config = {
         "from_attributes": True
