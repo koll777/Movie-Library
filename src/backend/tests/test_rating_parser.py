@@ -1,8 +1,10 @@
 import json
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 import pytest
 
 from app.rating_parser import fetch_external_rating, RatingProviderError
+from app.schemas import MovieCreate
 
 
 class FakeResponse:
@@ -39,6 +41,46 @@ def test_resolves_seeded_russian_title_to_its_original_title(monkeypatch):
     assert result["rating"] == 8.7
     requested_url = open_url.call_args.args[0].full_url
     assert "i=tt0133093" in requested_url
+
+
+def test_resolves_odyssey_russian_title_to_omdb_imdb_id(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"True","Title":"The Odyssey","Year":"2026",
+               "imdbRating":"8.4","imdbID":"tt33764258","Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)) as open_url:
+        result = fetch_external_rating("Одиссея", 2026)
+    assert result["rating"] == 8.4
+    requested_url = open_url.call_args.args[0].full_url
+    assert "i=tt33764258" in requested_url
+
+
+def test_uses_custom_original_title_for_omdb_lookup(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"True","Title":"The Odyssey","Year":"2026",
+               "imdbRating":"8.4","imdbID":"tt33764258","Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)) as open_url:
+        result = fetch_external_rating("Одиссея", 2026, "The Odyssey")
+    assert result["rating"] == 8.4
+    requested_url = open_url.call_args.args[0].full_url
+    assert "t=The+Odyssey" in requested_url
+    assert "y=2026" in requested_url
+
+
+def test_uses_custom_imdb_id_for_localized_title(monkeypatch):
+    monkeypatch.setenv("OMDB_API_KEY", "test-key")
+    payload = {"Response":"True","Title":"The Odyssey","Year":"2026",
+               "imdbRating":"8.4","imdbID":"tt33764258","Ratings":[]}
+    with patch("app.rating_parser.urllib.request.urlopen", return_value=FakeResponse(payload)) as open_url:
+        result = fetch_external_rating("Одиссея", 2026, "tt33764258")
+    assert result["rating"] == 8.4
+    requested_url = open_url.call_args.args[0].full_url
+    assert "i=tt33764258" in requested_url
+    assert "t" not in parse_qs(urlsplit(requested_url).query)
+
+
+def test_normalizes_optional_omdb_lookup_value():
+    assert MovieCreate(title="Film", omdb_lookup=" The Odyssey ").omdb_lookup == "The Odyssey"
+    assert MovieCreate(title="Film", omdb_lookup="   ").omdb_lookup is None
 
 
 def test_rejects_wrong_title(monkeypatch):

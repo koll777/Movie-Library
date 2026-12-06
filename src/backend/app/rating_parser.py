@@ -30,6 +30,7 @@ def _normalise_title(value: str) -> str:
 _OMDB_TITLE_ALIASES = {
     "матрица": ("The Matrix", 1999, "tt0133093"),
     "матрица1": ("The Matrix", 1999, "tt0133093"),
+    "одиссея": ("The Odyssey", 2026, "tt33764258"),
     "начало": ("Inception", 2010, "tt1375666"),
     "11": ("The Intouchables", 2011, "tt1675434"),
     "интерстеллар": ("Interstellar", 2014, "tt0816692"),
@@ -56,14 +57,27 @@ def _poster_url(value: object) -> str | None:
     return value.strip()
 
 
-def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
+def fetch_external_rating(
+    title: str,
+    year: int | None = None,
+    omdb_lookup: str | None = None,
+) -> dict | None:
     api_key = os.getenv("OMDB_API_KEY", "").strip()
     if not api_key:
         raise RatingProviderError("Не задан OMDB_API_KEY", fatal=True)
-    search_title, search_year, imdb_id = _OMDB_TITLE_ALIASES.get(
-        _normalise_title(title),
-        (title, year, None),
-    )
+    lookup = (omdb_lookup or "").strip()
+    if lookup and re.fullmatch(r"tt\d+", lookup, re.IGNORECASE):
+        search_title, search_year, imdb_id = title, year, lookup.casefold()
+        expected_title = None
+    elif lookup:
+        search_title, search_year, imdb_id = lookup, year, None
+        expected_title = search_title
+    else:
+        search_title, search_year, imdb_id = _OMDB_TITLE_ALIASES.get(
+            _normalise_title(title),
+            (title, year, None),
+        )
+        expected_title = search_title
     params = {"apikey": api_key, "type": "movie", "plot": "short"}
     if imdb_id:
         params["i"] = imdb_id
@@ -100,8 +114,10 @@ def fetch_external_rating(title: str, year: int | None = None) -> dict | None:
             return None
         raise RatingProviderError("OMDb вернул ошибку при поиске фильма")
     returned_title = str(payload.get("Title", ""))
-    if _normalise_title(returned_title) != _normalise_title(search_title):
+    if expected_title and _normalise_title(returned_title) != _normalise_title(expected_title):
         # Do not silently attach a rating for a different film with a similar name.
+        return None
+    if imdb_id and str(payload.get("imdbID", "")).casefold() != imdb_id.casefold():
         return None
     returned_year = re.match(r"\d{4}", str(payload.get("Year", "")))
     if search_year and returned_year and int(returned_year.group()) != search_year:

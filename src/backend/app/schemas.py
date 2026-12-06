@@ -65,7 +65,16 @@ class MovieCreate(BaseModel):
     release_year: int | None = None
     director: str | None = Field(default=None, max_length=150)
     poster_url: str | None = Field(default=None, max_length=500)
+    omdb_lookup: str | None = Field(default=None, max_length=255)
     genre_ids: list[PositiveInt] = Field(default_factory=list)
+
+    @field_validator("omdb_lookup")
+    @classmethod
+    def normalize_omdb_lookup(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
     @field_validator("genre_ids")
     @classmethod

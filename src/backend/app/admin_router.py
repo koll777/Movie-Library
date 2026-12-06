@@ -290,6 +290,7 @@ def serialize_movie(db: Session, movie: Movie) -> dict:
         "release_year": movie.release_year,
         "director": movie.director,
         "poster_url": movie.poster_url,
+        "omdb_lookup": movie.omdb_lookup,
         "genres": [{"id": genre.id, "name": genre.name} for genre in movie.genres],
         "average_rating": round(float(average), 2) if average is not None else None,
         "ratings_count": ratings_count,
@@ -355,6 +356,7 @@ def create_admin_movie(
         release_year=data.release_year,
         director=data.director,
         poster_url=data.poster_url,
+        omdb_lookup=data.omdb_lookup,
         genres=genres,
     )
     db.add(movie)
@@ -384,6 +386,8 @@ def update_admin_movie(
     movie.release_year = data.release_year
     movie.director = data.director
     movie.poster_url = data.poster_url
+    if "omdb_lookup" in data.model_fields_set:
+        movie.omdb_lookup = data.omdb_lookup
     movie.genres = genres
     add_audit(db, admin, "update", "movie", movie.id)
     commit_or_rollback(db)
@@ -691,7 +695,7 @@ def sync_external_ratings(
     for movie in movies:
         results["checked"] += 1
         try:
-            external = fetch_external_rating(movie.title, movie.release_year)
+            external = fetch_external_rating(movie.title, movie.release_year, movie.omdb_lookup)
             if external is None:
                 results["not_found"] += 1
                 continue
@@ -726,7 +730,7 @@ def sync_one_external_rating(
     if movie is None:
         raise HTTPException(status_code=404, detail="Фильм не найден")
     try:
-        external = fetch_external_rating(movie.title, movie.release_year)
+        external = fetch_external_rating(movie.title, movie.release_year, movie.omdb_lookup)
     except RatingProviderError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     if external is None:

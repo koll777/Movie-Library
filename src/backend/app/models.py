@@ -71,6 +71,7 @@ class Movie(Base):
     release_year = Column(Integer)
     director = Column(String(150))
     poster_url = Column(String(500))
+    omdb_lookup = Column(String(255), nullable=True)
     external_rating = Column(Float, nullable=True)
     external_rating_source = Column(String(50), nullable=True)
     external_rating_url = Column(String(500), nullable=True)

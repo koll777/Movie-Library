@@ -151,6 +151,7 @@ function movieDialogFields(movie = {}, genres = []) {
     { name: "director", label: "Режиссёр", value: movie.director },
     { name: "description", label: "Описание", value: movie.description, multiline: true },
     { name: "poster_url", label: "URL постера", value: movie.poster_url, placeholder: "https://..." },
+    { name: "omdb_lookup", label: "Оригинальное название или IMDb ID (необязательно)", value: movie.omdb_lookup, placeholder: "Например, The Odyssey или tt33764258" },
     {
       name: "genre_ids",
       label: "Жанры",
@@ -174,6 +175,7 @@ function moviePayload(values) {
     director: director || null,
     description: description || null,
     poster_url: poster || null,
+    omdb_lookup: String(values.omdb_lookup || "").trim() || null,
     genre_ids: genreIds,
   };
 }
@@ -490,7 +492,7 @@ async function loadAdminSection(section) {
     }
     if (section === "movies") {
       const data = await api("/admin/movies?page=1&size=100");
-      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Найти фильм"><button class="button button-primary" data-movie-create>Добавить фильм</button><button class="button button-secondary" data-rating-sync>Обновить оценки и постеры</button></div><p class="admin-hint">IMDb-оценки и постеры запрашиваются через OMDb API. Ключ можно добавить при запуске установщика или вручную в корневой .env как OMDB_API_KEY.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Фильм</th><th>Год</th><th>Жанры</th><th>Оценка пользователей</th><th>Внешняя оценка</th><th>Постер</th><th>Действия</th></tr></thead><tbody>${data.items.map(m=>`<tr data-search="${escapeHtml(m.title.toLowerCase())}"><td><b>${escapeHtml(m.title)}</b><small>ID: ${m.id} · ${escapeHtml(m.director||"Режиссёр не указан")}</small></td><td>${m.release_year||"—"}</td><td>${escapeHtml(m.genres.map(g=>g.name).join(", ")||"—")}</td><td>${m.average_rating??"—"} (${m.ratings_count})</td><td>${formatExternalRating(m)}${m.external_rating_source?` <small>${escapeHtml(m.external_rating_source)}</small>`:""}</td><td>${posterSource(m.poster_url)?"Есть":"Нет"}</td><td class="admin-actions"><button data-movie-edit="${m.id}">Изменить</button><button data-movie-sync="${m.id}">Обновить оценку и постер</button><button class="danger" data-movie-delete="${m.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
+      host.innerHTML = `<div class="admin-toolbar"><input id="admin-search" placeholder="Найти фильм"><button class="button button-primary" data-movie-create>Добавить фильм</button><button class="button button-secondary" data-rating-sync>Обновить оценки и постеры</button></div><p class="admin-hint">IMDb-оценки и постеры запрашиваются через OMDb API. Для переведённых названий укажите оригинальное название или IMDb ID в форме фильма. Ключ можно добавить при запуске установщика или вручную в корневой .env как OMDB_API_KEY.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Фильм</th><th>Год</th><th>Жанры</th><th>Оценка пользователей</th><th>Внешняя оценка</th><th>Постер</th><th>Действия</th></tr></thead><tbody>${data.items.map(m=>`<tr data-search="${escapeHtml(m.title.toLowerCase())}"><td><b>${escapeHtml(m.title)}</b><small>ID: ${m.id} · ${escapeHtml(m.director||"Режиссёр не указан")}</small></td><td>${m.release_year||"—"}</td><td>${escapeHtml(m.genres.map(g=>g.name).join(", ")||"—")}</td><td>${m.average_rating??"—"} (${m.ratings_count})</td><td>${formatExternalRating(m)}${m.external_rating_source?` <small>${escapeHtml(m.external_rating_source)}</small>`:""}</td><td>${posterSource(m.poster_url)?"Есть":"Нет"}</td><td class="admin-actions"><button data-movie-edit="${m.id}">Изменить</button><button data-movie-sync="${m.id}">Обновить оценку и постер</button><button class="danger" data-movie-delete="${m.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`;
       return;
     }
     if (section === "genres") {

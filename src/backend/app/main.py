@@ -199,6 +199,7 @@ def create_movie(
         release_year=movie_data.release_year,
         director=movie_data.director,
         poster_url=movie_data.poster_url,
+        omdb_lookup=movie_data.omdb_lookup,
         genres=genres,
     )
 
@@ -245,6 +246,8 @@ def update_movie(
     movie.release_year = movie_data.release_year
     movie.director = movie_data.director
     movie.poster_url = movie_data.poster_url
+    if "omdb_lookup" in movie_data.model_fields_set:
+        movie.omdb_lookup = movie_data.omdb_lookup
     movie.genres = genres
     add_admin_audit(db, admin, "update", "movie", movie.id)
     db.commit()
